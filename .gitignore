@@ -1,0 +1,9 @@
+# Template ignore file for this public repository.
+# The private repository's ignore file isn't published.
+node_modules/
+.DS_Store
+# Local output of verify.sh and verify.mjs
+verify.log
+*.log
+manifest.txt
+manifest.txt.sig

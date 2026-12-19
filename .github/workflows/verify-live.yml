@@ -1,0 +1,74 @@
+# Checks, every hour, that boxed.one serves exactly the files signed in the latest release.
+# Uses only the default GITHUB_TOKEN. No other credentials.
+name: verify-live
+
+on:
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-live
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Compare the live site with the signed manifest
+        id: verify
+        run: |
+          set +e
+          sh verify.sh > verify.log 2>&1
+          code=$?
+          cat verify.log
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          exit 0
+
+      - name: Write status.json
+        run: |
+          code='${{ steps.verify.outputs.code }}'
+          tag=$(sed -n 's/^signature ok for //p' verify.log | head -n 1)
+          [ -n "$tag" ] || tag=unknown
+          failed=$(sed -n 's/^DIFF //p' verify.log | awk 'BEGIN{printf "["} {printf "%s\"%s\"", (NR>1?",":""), $0} END{printf "]"}')
+          [ -n "$failed" ] || failed='[]'
+          ok=false
+          [ "$code" = "0" ] && ok=true
+          printf '{"tag":"%s","ok":%s,"checked_at":"%s","failed":%s}\n' \
+            "$tag" "$ok" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$failed" > "$RUNNER_TEMP/status.json"
+          cat "$RUNNER_TEMP/status.json"
+          if [ "$ok" = "true" ]; then msg="match $tag"; color=brightgreen; else msg=mismatch; color=red; fi
+          printf '{"schemaVersion":1,"label":"boxed.one","message":"%s","color":"%s"}\n' "$msg" "$color" > "$RUNNER_TEMP/badge.json"
+          cat "$RUNNER_TEMP/badge.json"
+
+      - name: Publish status.json to the status branch
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin status || true
+          if git rev-parse --verify --quiet origin/status >/dev/null; then
+            git checkout -B status origin/status
+          else
+            git checkout --orphan status
+            git rm -rf . >/dev/null 2>&1 || true
+          fi
+          cp "$RUNNER_TEMP/status.json" status.json
+          cp "$RUNNER_TEMP/badge.json" badge.json
+          git add status.json badge.json
+          git commit -m "status $(date -u +%Y-%m-%dT%H:%M:%SZ)" || true
+          git push origin status
+
+      - name: Fail the run on a mismatch
+        run: |
+          if [ '${{ steps.verify.outputs.code }}' != '0' ]; then
+            echo "verify.sh exited with ${{ steps.verify.outputs.code }}" >&2
+            exit 1
+          fi

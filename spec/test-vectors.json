@@ -1,0 +1,85 @@
+{
+  "about": "Boxed API v1 encryption test vectors. Bytes are hex unless named _b64 or _b64url. See boxed.one/docs/encryption.",
+  "vectors": {
+    "token": {
+      "token": "bxt_abcdefghijklmnop_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+      "public_id": "abcdefghijklmnop",
+      "credential": "bxa_abcdefghijklmnop.m_lOrpGqNot7P-gWCUFg4syOnQ6Xe8-_884cd043j20",
+      "auth_hash_sha256_hex": "3938c91d4fd77d5db4122b641b8e77a25ffd81e7bc64ba76635ec181617881fe",
+      "package_key": "827f885e9e0b014e2048350515fd337876db8d5709b3a94869e7a9360f8dff35",
+      "notes": "credential = \"bxa_\" + public_id + \".\" + base64url(HKDF-SHA256(secret, salt=32 zero bytes, info=\"boxed-api-auth-v1|\"+public_id, 32 bytes)); package_key = same with info \"boxed-api-package-v1|\"+public_id"
+    },
+    "key_package": {
+      "package_key": "827f885e9e0b014e2048350515fd337876db8d5709b3a94869e7a9360f8dff35",
+      "public_id": "abcdefghijklmnop",
+      "user_id": 42,
+      "kind": "upload",
+      "iv": "a0a1a2a3a4a5a6a7a8a9aaab",
+      "plaintext": "{\"v\":1,\"public_key\":\"MIIC-example-spki\",\"names_version\":1,\"folder_id\":null,\"user_id\":42,\"kind\":\"upload\"}",
+      "aad": "boxed-api-package-v1|abcdefghijklmnop|42|upload",
+      "sealed_b64": "oKGio6SlpqeoqaqrusRvLK6Ivzqv6ENWrfQ0aqdcWobWfZdv7IxWKsnQZ5JdmozLuxT+ImxZNfkqoxwdBtXGW6Asg1mCC/ubEPuGnGp02pc51Vcf/HtxvASmCnZptLeE1/YUtOBpF4P/hb1sjLhELRv/kwfs8AA0TIG28/PQXyd5hqqm"
+    },
+    "file_chunks": {
+      "file_key": "101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f",
+      "metadata": {
+        "version": 3,
+        "algorithm": "AES-GCM",
+        "model": "chunked-per-file-key",
+        "chunkSize": 8,
+        "chunkCount": 3,
+        "originalSize": 20
+      },
+      "stored_size": 104,
+      "chunks": [
+        {
+          "index": 0,
+          "iv": "c0c1c2c3c4c5c6c7c8c9cacb",
+          "aad": "boxed-chunked-v3|0|3|8|20",
+          "plaintext": "4142434445464748",
+          "stored": "c0c1c2c3c4c5c6c7c8c9cacb3f114b337e0ea44be8836fb9132b015fe098a14ca97db906"
+        },
+        {
+          "index": 1,
+          "iv": "c1c2c3c4c5c6c7c8c9cacbcc",
+          "aad": "boxed-chunked-v3|1|3|8|20",
+          "plaintext": "494a4b4c4d4e4f50",
+          "stored": "c1c2c3c4c5c6c7c8c9cacbcce283fe82b9f8676d122a805406f4ab72423cb74f2dac0564"
+        },
+        {
+          "index": 2,
+          "iv": "c2c3c4c5c6c7c8c9cacbcccd",
+          "aad": "boxed-chunked-v3|2|3|8|20",
+          "plaintext": "51525354",
+          "stored": "c2c3c4c5c6c7c8c9cacbcccd0f541257df05e94245cde4d070fce29acf00103d"
+        }
+      ]
+    },
+    "name": {
+      "name_key": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+      "kind": "f",
+      "key_id": "1",
+      "name": "Report.pdf",
+      "type": "application/pdf",
+      "iv": "d0d1d2d3d4d5d6d7d8d9dadb",
+      "padded_plaintext": "7b226e223a225265706f72742e706466222c2274223a226170706c69636174696f6e2f706466227d202020202020202020202020202020202020202020202020",
+      "aad": "boxed-name-v1|f|1",
+      "sealed": "n1.f.1.0NHS09TV1tfY2drbh0uyTOrRyeFsFbQJYhfK4VrfebAQFPuUh1HJCgCo/cEmQ5eX0HZJrW3171obNOYZeL3JhStCxIDbFlr/PMs7OAmyMp4B3+7x4UEHTavcUyU="
+    },
+    "grant_mac": {
+      "rsa_d": "303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f",
+      "account_mac_key": "c7d0c195d4d5fb5716f73aa3f26fcdfea47392352697b74884eeb4f1777e58cc",
+      "grant_b64": "R1JBTlQtZXhhbXBsZQ==",
+      "message": "boxed-own-grant-v1|R1JBTlQtZXhhbXBsZQ==",
+      "mac_b64": "zYq3zAhWPT8lITZSNii6eL0cdi1jYyqaccXqZmO91Y0=",
+      "notes": "account_mac_key = HKDF-SHA256(d without leading zero bytes, salt=32 zero bytes, info=\"boxed-account-mac-v1\", 32 bytes)"
+    },
+    "delivery": {
+      "token": "bxt_abcdefghijklmnop_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+      "delivery_key": "640c755b1ef4682e6454c952046f264dfaf843ce3090a57a04323b1267e4e202",
+      "grant_b64": "R1JBTlQtZXhhbXBsZQ==",
+      "message": "boxed-api-delivery-v1|R1JBTlQtZXhhbXBsZQ==",
+      "mac_b64": "+JwUQyG1mL+ph5R3sDhu7hbFCtSdp7KartObR7rwhN8=",
+      "notes": "delivery_key = HKDF-SHA256(secret, salt=32 zero bytes, info=\"boxed-api-delivery-v1|\"+public_id, 32 bytes); mac = HMAC-SHA256(delivery_key, message)"
+    }
+  }
+}

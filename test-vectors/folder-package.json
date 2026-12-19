@@ -1,0 +1,48 @@
+{
+  "about": "Folder-sealed (v2) API token vectors, made by web/js/shares.js and names.js (make-folder-package.mjs). Bytes are hex unless named _b64. Share keys: HKDF-SHA256 of the 32-byte share key, zero salt, infos boxed-share-names-v1 / boxed-share-files-v1 / boxed-share-thumbs-v1 / boxed-share-commit-v1.",
+  "share": {
+    "id": 42,
+    "version": 3,
+    "key_id": "s42v3",
+    "share_key": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+    "commit_b64": "faAW8vhPXnFs5KC0Hk8rgLpJOCoQbeuWmgV3p3JtysQ="
+  },
+  "file_name": {
+    "sealed": "n1.f.s42v3.Xt2jAvcnaOeGibjHGmBcPqIZyGnVZ93uK3Av7G6c3LItglchjA7rtkudZBEWZO5konUm4CZjuePt2JeyFZn0T+Ra4ZDLLjjfYSJqVNETl4ogGXHc0zdzfVSmHQ8=",
+    "name": "report.pdf",
+    "type": "application/pdf",
+    "kind": "f"
+  },
+  "folder_name": {
+    "sealed": "n1.d.s42v3.MAOTYEeJGdTgNbEMiloEMlgSINKLm2b1mHDKkF+BML88XJIhyym1k5HeJCwrH2Rkn8y55q1ZSY1wz9nNg1FOEXAsIxUkVn3XqhvUWXweh7jR7pzUV1yrkMKYiyc=",
+    "name": "Quarterly",
+    "type": null,
+    "kind": "d"
+  },
+  "file_key": {
+    "file_id": 1234,
+    "file_key": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
+    "wrapped_b64": "tftKLN0dCnz1GyofaCol7TVkPYU5jxQokS4hEOWj2tkzaSY+l5tp/+cKKBm/pD4Jh/1drBo/6MQJQoPX",
+    "aad": "boxed-share-file-v1|42|3|1234",
+    "notes": "wrapped = base64(IV 12 bytes || AES-256-GCM(file key) || tag), key = the share file-wrap key, AAD as given. The API sends it as key_grant with key_grant_kind \"share\" and key_grant_version."
+  },
+  "package": {
+    "token": "bxt_folderpackage001_ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8",
+    "public_id": "folderpackage001",
+    "user_id": 7,
+    "kind": "read_write",
+    "package_key": "9d4e24731af1aa0f4541cde2a9f31330f7ae71753e432b74a77cb6b58c4dd9ba",
+    "aad": "boxed-api-package-v1|folderpackage001|7|read_write",
+    "sealed_b64": "EBESExQVFhcYGRob66oCainqAsa1c9wvsIyqLhPrTaPSvW95Y5j241nYDvGsa9G+M0MYEAbRNnq66IjxvkZWKf+Xg6YwMNBNIkS4E7f8UM5NXMChvH4eqUpzCQuqM/e44ASEM6XzuPv6HjFqeIH08PHHGu8aQLHLUhv5+d9scLkFl7LL5ZdNY/l+TozEeUB/8aQvqWA2MeLUZj4vG6AcJwltkx9giCtdMqr35reIQ3x3Oq4TMw63S9TNR4VP+6Ef1Krs5+E7LY2ZK95Yo3FZWe5xBM5uwOO6l8ijCVsmzQLSaH3jv9lXEFNxuS+4Mstr0cUJQTU+CRSywG4rWi3WXEMq+JmXt30kIMtevSZKDOA010mASqhnbT9cNmFQveQvJAECeRfpIaGbofX6XHz9UkwWKcuwZ/yJGarnwuYk6hj9wyvWsu1+LceZdAapAfKA9UIg9vuNZRiktVSfbF6OiaTGeB6QCbR+B9FSgu0W7McNqvI6aS3ChWOCV6tQ+MopXrsY4YUx7OcBXmDdBCIsDgSdGTazVrk8uiK0aYA3rjOuabjYLBtN3Uv00KB5lO4l+41bfj0QyUMzskuqpvHN5/oRAY0rWVHPtdCd+k5ZOp4w8pMCGtnBzLZ1Hl2hn1wV5YM3sHLCHMQWrG2puU9273frf6EA5j9xvAU6D3neJreZI90r04Et5ccd7usmzpDBCkNuXHoXWcj5DmCr+PaiaS8xOPAdSZwH8ccJ5Ncw4pWhrb3wxYE=",
+    "contents": {
+      "v": 2,
+      "share_id": 42,
+      "share_version": 3,
+      "share_key": "QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8=",
+      "public_key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArvTCOdS2duBN2Q7UP3YiTVLJSR1V9Zz7W728nMDquLUFOcCRUbgh6xJ1Vgh68+Y+3GNY6GO0I0zzjS7sS/gPGQ62+HaSvfFSu614SigFUv7dAnG78EfoFle6yNETZu+YhzOROjssKiQthuYBG1WlSvA14eJSkkhSrDS21/e2dUO4LItSwuKsJl9UmHyTbgCTDFNbTMSPolhSV8gisi4G/l5CvKq9ypgyjDmYHsQyejzlXnB4PViGkM+gYE9Vpazia7I/a5p1LxuavqfL1rlE5/lDmTimf4a3IgMrQQ7LBj8CVyKPGsYa2yYeKSFHf/xEeUsobylfvljAQFqrfUTLzQIDAQAB",
+      "user_id": 7,
+      "kind": "read_write"
+    },
+    "notes": "A v2 package holds only the share key and the owner's public key (to wrap the owner's copy of new files' keys): no private_key, no name_key."
+  }
+}

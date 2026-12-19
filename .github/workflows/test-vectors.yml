@@ -1,0 +1,30 @@
+# Runs the known-answer check and a syntax check of the browser code. It uses no credentials.
+name: test-vectors
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  vectors:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Rebuild the test vectors and compare
+        run: |
+          node spec/make-vectors.mjs
+          git diff --exit-code spec/test-vectors.json
+
+      - name: Syntax-check the browser code
+        run: |
+          for f in web/js/*.js; do
+            node --check "$f"
+          done

@@ -1,0 +1,52 @@
+# boxed-web-crypto
+
+> The browser encryption code of Boxed (https://boxed.one), end-to-end encrypted file storage. Published unmodified so that people and AI agents can read it and check it against what boxed.one serves.
+
+Repository: https://github.com/boxed-one/boxed-web-crypto
+
+Boxed stores ciphertext and locked keys. Files and names are encrypted on the user's device. The server can see metadata (sizes, times, folder shape, who shares with whom, email address). The native apps give the strongest guarantee; they are not released yet. The website loads its code each visit, which is why the checks below exist.
+
+## Start here
+
+- [README.md](README.md): what the repository is, where each key is made, file-by-file map
+- [VERIFY.md](VERIFY.md): check it in 1 minute (DevTools), 10 minutes (read the key functions), or deeper (verify.sh, decrypt with the CLI, diff)
+- [THREAT_MODEL.md](THREAT_MODEL.md): what each party can and can't do, and the Known limits
+- [CONTRIBUTING.md](CONTRIBUTING.md) and [TRADEMARKS.md](TRADEMARKS.md): what we accept, and use of the name
+- [SECURITY.md](SECURITY.md): what the server stores, field by field, and how to report a problem
+- [CHANGELOG.md](CHANGELOG.md): security-relevant changes by release
+
+## Code
+
+- web/js/keys.js: password stretching (Argon2id 64 MB, 3 passes, HKDF), account key pair, locking private keys, file-key grants and stamps
+- web/js/chunked-crypto.js: AES-256-GCM file encryption in 16 MB pieces, random IV per piece, position and size bound as additional data
+- web/js/names.js: padded, sealed file and folder names
+- web/js/shares.js: share keys, signed member lists, key letters
+- web/js/link-keys.js: download-link and request-link keys (the key is after `#`)
+- web/js/device-seal.js: key packages sealed to a computer
+- web/js/vendor/hash-wasm-argon2: Argon2id as WebAssembly (third party, MIT)
+
+## Spec and test values
+
+- spec/make-vectors.mjs and spec/test-vectors.json: known-answer tests. Run `node spec/make-vectors.mjs`
+- test-vectors/: example encrypted folder package
+- sdk/crypto.js: reference implementation
+- Full format: https://boxed.one/docs/encryption.html and https://boxed.one/docs/architecture.html
+
+## Check the live site
+
+- `sh verify.sh` or `node verify.mjs`. Output `OK n/n match <tag>`. Exit codes: 0 match, 1 mismatch, 3 signature invalid
+- Manifest and signature are on the GitHub release for each tag. Signer `releases@boxed.one`, namespace `boxed-web-release`, fingerprint `SHA256:hd8jfDLXAojOVqNSH3heSSRbWarhiYRq1mWZ3CUNrmc`
+- From the first release: https://boxed.one/.well-known/boxed-manifest.txt and https://boxed.one/version.json
+- An hourly GitHub Action runs the same check; see badge.md
+
+## Known limits
+
+Known limits: no independent audit yet; metadata (sizes, times, folder shape, who shares with whom, email address) is visible to the server; the web code is fetched on each visit (verify.sh checks it); the native apps give the strongest guarantee once released.
+
+## Outside connections
+
+The page talks to boxed.one, the storage host (encrypted file pieces only) and api.pwnedpasswords.com (first 5 characters of a SHA-1 hash only). No analytics, no error reporters, no third-party scripts. Read the policy: `curl -sI https://boxed.one/ | grep -i content-security-policy`.
+
+## Report a problem
+
+https://boxed.one/.well-known/security.txt and SECURITY.md.
