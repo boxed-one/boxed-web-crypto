@@ -2,7 +2,12 @@
 
 Security-relevant changes to the code in this repository, newest first. Each release has a tag like `web-YYYY.MM.DD` and a signed manifest on its GitHub release. Changes that don't touch security (layout, wording, colours) aren't listed. Dates are written YYYY-MM-DD. Each release links its signed manifest (`manifest.txt` and `manifest.txt.sig` on the GitHub release for its tag). The manifest covers every file, so `sh verify.sh` shows any change.
 
-## First release
+## web-2026.12.19.2 (2026-12-19)
+
+- `verify.sh` follows the redirect GitHub uses for release downloads, for the manifest and its signature only. Both are checked against the release key, so where they come from doesn't matter. Site files are still fetched without following redirects.
+- No changes to `web/js/`. The site's pages now link to this repository, so the manifest has new hashes for those pages.
+
+## web-2026.12.19 (2026-12-19), first release
 
 First public release of the browser crypto code (`web/js/`, 19 files, plus the Argon2id WebAssembly build in `web/js/vendor/`).
 

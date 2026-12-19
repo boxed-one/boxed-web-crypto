@@ -1,3 +1,24 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/banner-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="assets/banner-light.svg">
+  <img src="assets/banner-light.svg" width="100%" alt="Boxed: Don't trust us. Check it. The browser encryption code boxed.one serves, signed and verifiable.">
+</picture>
+
+<p align="center">
+  <a href="https://github.com/boxed-one/boxed-web-crypto/blob/status/status.json"><img alt="Live site check" src="https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fboxed-one%2Fboxed-web-crypto%2Fstatus%2Fbadge.json&style=flat-square&labelColor=23262e"></a>
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-79dbb2?style=flat-square&labelColor=23262e"></a>
+  <a href="https://github.com/boxed-one/boxed-web-crypto/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/boxed-one/boxed-web-crypto?style=flat-square&labelColor=23262e&color=79dbb2&label=release"></a>
+  <a href="https://github.com/boxed-one/boxed-web-crypto/actions/workflows/test-vectors.yml"><img alt="Test vectors" src="https://img.shields.io/github/actions/workflow/status/boxed-one/boxed-web-crypto/test-vectors.yml?style=flat-square&labelColor=23262e&label=test%20vectors"></a>
+</p>
+
+<p align="center">
+  <a href="VERIFY.md">Verify</a> ·
+  <a href="SECURITY.md">Security</a> ·
+  <a href="THREAT_MODEL.md">Threat model</a> ·
+  <a href="CHANGELOG.md">Changelog</a> ·
+  <a href="https://boxed.one">boxed.one</a>
+</p>
+
 # boxed-web-crypto
 
 The browser encryption code of [Boxed](https://boxed.one), published so you can read it and check it.
@@ -8,12 +29,14 @@ Repository: https://github.com/boxed-one/boxed-web-crypto
 
 **Don't trust us. Check it.**
 
-- [VERIFY.md](VERIFY.md): check it yourself, in 1 minute, 10 minutes or an afternoon.
-- [SECURITY.md](SECURITY.md): what the server stores, field by field, and how to report a problem.
-- [THREAT_MODEL.md](THREAT_MODEL.md): what an attacker can and can't do, and the known limits.
-- [CHANGELOG.md](CHANGELOG.md): security-relevant changes, release by release.
-- [CONTRIBUTING.md](CONTRIBUTING.md): what we accept, and where fixes go.
-- [badge.md](badge.md): a badge that shows the hourly check of the live site.
+| Document | What's in it |
+|---|---|
+| [VERIFY.md](VERIFY.md) | Check it yourself, in 1 minute, 10 minutes or an afternoon |
+| [SECURITY.md](SECURITY.md) | What the server stores, field by field, and how to report a problem |
+| [THREAT_MODEL.md](THREAT_MODEL.md) | What an attacker can and can't do, and the known limits |
+| [CHANGELOG.md](CHANGELOG.md) | Security-relevant changes, release by release |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | What we accept, and where fixes go |
+| [badge.md](badge.md) | A badge that shows the hourly check of the live site |
 
 ## Check the live site in one command
 
@@ -23,15 +46,46 @@ sh verify.sh
 
 You need `curl`, `shasum` or `sha256sum`, and `ssh-keygen`. A Node version with no dependencies is `node verify.mjs`.
 
-Success prints `OK n/n match <tag>`. Exit codes: 0 all files match, 1 a file differs or couldn't be fetched, 3 the signature isn't valid. Each release has a manifest of SHA-256 hashes and a signature on the GitHub release for its tag. The signer is `releases@boxed.one`, the namespace is `boxed-web-release`, and the key fingerprint is `SHA256:hd8jfDLXAojOVqNSH3heSSRbWarhiYRq1mWZ3CUNrmc`. From the first release, the manifest is also served at https://boxed.one/.well-known/boxed-manifest.txt and the current tag at https://boxed.one/version.json.
+Success prints `OK n/n match <tag>`.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | All files match |
+| 1 | A file differs or couldn't be fetched |
+| 3 | The signature isn't valid |
+
+Each release has a manifest of SHA-256 hashes and a signature on the GitHub release for its tag.
+
+| Release signature | Value |
+|---|---|
+| Signer | `releases@boxed.one` |
+| Namespace | `boxed-web-release` |
+| Key fingerprint | `SHA256:hd8jfDLXAojOVqNSH3heSSRbWarhiYRq1mWZ3CUNrmc` |
+
+The manifest is also served at https://boxed.one/.well-known/boxed-manifest.txt and the current tag at https://boxed.one/version.json.
+
+### How verification works
+
+```mermaid
+flowchart LR
+    site["boxed.one<br/>serves web/js/"] -->|same files| browser["Your browser"]
+    key["Release signing key<br/>never on the server"] -->|signs| manifest["Release manifest<br/>SHA-256 per file"]
+    manifest --> verify["verify.sh"]
+    site -->|fetches the live files| verify
+    verify -->|"hashes match:<br/>OK n/n match #lt;tag#gt;"| you["You"]
+```
+
+`verify.sh` fetches the manifest and its signature from the GitHub release, checks the signature with `ssh-keygen` against `allowed_signers`, then fetches each file from boxed.one and compares its SHA-256 hash with the signed manifest.
 
 ## What leaves the browser
 
-- File contents: encrypted in 16 MB pieces with AES-256-GCM, each with its own random IV and its position bound in. Sent to the storage host.
-- File and folder names: padded and sealed with AES-256-GCM under your name key.
-- Keys: only in locked form. File keys are locked to public keys (RSA-OAEP, 4096 bit). Your private key is locked with a key made from your encryption password (Argon2id, 64 MB, 3 passes).
-- Passwords: never. Only a sign-in secret made from your login password, and a signed one-time challenge.
-- Sizes, times and the folder shape are readable by the server. See [THREAT_MODEL.md](THREAT_MODEL.md).
+| What | How it leaves |
+|---|---|
+| File contents | Encrypted in 16 MB pieces with AES-256-GCM, each with its own random IV and its position bound in. Sent to the storage host. |
+| File and folder names | Padded and sealed with AES-256-GCM under your name key. |
+| Keys | Only in locked form. File keys are locked to public keys (RSA-OAEP, 4096 bit). Your private key is locked with a key made from your encryption password (Argon2id, 64 MB, 3 passes). |
+| Passwords | Never. Only a sign-in secret made from your login password, and a signed one-time challenge. |
+| Sizes, times, folder shape | Readable by the server. See [THREAT_MODEL.md](THREAT_MODEL.md). |
 
 ## Where each key is made
 
@@ -49,6 +103,9 @@ Success prints `OK n/n match <tag>`. Exit codes: 0 all files match, 1 a file dif
 ## File-by-file map
 
 All files in `web/js/` are served by boxed.one unmodified.
+
+<details>
+<summary><strong>web/js/</strong>: 19 files plus the Argon2id build</summary>
 
 | File | What it does |
 |---|---|
@@ -73,7 +130,10 @@ All files in `web/js/` are served by boxed.one unmodified.
 | `web/js/preview-sandbox.js` | Showing decrypted previews in a sandbox |
 | `web/js/vendor/hash-wasm-argon2` | Argon2id as WebAssembly. Third party, MIT licence, with its own licence file |
 
-Other folders:
+</details>
+
+<details>
+<summary><strong>Other folders</strong>: spec, test vectors, reference SDK, the live check</summary>
 
 | Path | What it is |
 |---|---|
@@ -82,6 +142,8 @@ Other folders:
 | `sdk/crypto.js` | A plain reference implementation of the same format |
 | `verify.sh`, `verify.mjs`, `allowed_signers` | The live-site check and the public key it trusts |
 | `.github/workflows/verify-live.yml` | The hourly public check |
+
+</details>
 
 ## Run the known-answer check
 
