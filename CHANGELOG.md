@@ -2,6 +2,10 @@
 
 Security-relevant changes to the code in this repository, newest first. Each release has a tag like `web-YYYY.MM.DD` and a signed manifest on its GitHub release. Changes that don't touch security (layout, wording, colours) aren't listed. Dates are written YYYY-MM-DD. Each release links its signed manifest (`manifest.txt` and `manifest.txt.sig` on the GitHub release for its tag). The manifest covers every file, so `sh verify.sh` shows any change.
 
+## web-2026.12.19.6 (2026-12-19)
+
+- No changes to `web/js/`. The Documents editor gains page setup with headers, footers and page numbers, a table of contents, footnotes, comments and suggesting mode, and pages now show at their real paper size. Documents can also be downloaded as OpenDocument, Rich Text, plain text, a zipped web page and EPUB, all made in the browser. The zipped web page carries a Content-Security-Policy that blocks scripts and outside loads. The manifest has new hashes for those files and a new one, `/js/documents/doc-export.js`.
+
 ## web-2026.12.19.5 (2026-12-19)
 
 - No changes to `web/js/`. The Documents page lists Markdown, text and web page files too and opens documents full screen, and the editor gains menus, a right-click menu, tooltips, fonts and sizes, line spacing, indents, page breaks and more. The manifest has new hashes for those files and a new one, `/js/documents/doc-ui.js`.
