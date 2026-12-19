@@ -279,7 +279,7 @@ The reason for the closed part is simple: the hosted service funds the product. 
 | `sh verify.sh` | The files boxed.one serves right now match a release signed by the Boxed key | That the signed code is bug-free. It also can't show what happens on the server |
 | Hourly check on GitHub | The same, once an hour, from outside Boxed, with a public log | A visit between two checks |
 | Decrypting with the CLI | The stored format is the documented one, and your data opens without the website | Anything about metadata. See below |
-| Independent audit | Would add an outside view | None has been published yet |
+| Independent audit | Would add an outside view | None yet; we're reaching out to firms such as Cure53 |
 
 Nothing here shows more than this:
 

@@ -121,14 +121,14 @@ These aren't things the encryption can defend against:
 
 - **Subresource Integrity isn't used.** The Content Security Policy allows scripts only from boxed.one (plus a per-request nonce), and the signed manifest lets anyone compare every served file with the release. Those two cover script integrity here. The policy is sent with every page and is shown by the `curl -sI` commands in [VERIFY.md](VERIFY.md).
 - **Web builds aren't "built".** The files in `web/js/` are served as written, with no bundler or compiler step, so there is nothing to reproduce. `verify.sh` compares the served bytes directly with the signed hashes.
-- **No independent audit yet.** None has been published. We're looking for an independent third party to carry one out.
+- **No independent audit yet.** None has been published. We're actively reaching out to independent security firms, such as Cure53, for a third-party audit. We'll name the firm and publish its findings.
 
 ## Other limits
 
 - **Metadata** is readable, as listed above. Sizes, times, folder shape and who shares with whom aren't hidden.
 - **Availability.** Encryption protects what Boxed can read, not whether Boxed is there. Whoever controls the server can delete data or refuse to serve it. Keep your own backup.
 - **The website** loads its code every visit. See above. The native apps give the strongest guarantee, once released.
-- **No independent audit has been published yet.** We're looking for an independent third party to carry one out.
+- **No independent audit has been published yet.** We're actively reaching out to independent security firms, such as Cure53, for a third-party audit. We'll name the firm and publish its findings.
 - **A request link's proof** shows that a file came through someone holding the link's full address, not who sent it. Give a link a new address if it has spread further than you meant.
 - **A passkey that syncs** (iCloud Keychain, Google Password Manager, a password manager) is as safe as that account. A security key or a passkey kept on one device is safest.
 - **A token or computer for All spaces** holds the keys of every space it was given, so it opens them without their encryption passwords. Prefer a token for one space.
