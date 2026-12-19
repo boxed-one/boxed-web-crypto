@@ -21,6 +21,8 @@ SITE=${SITE%/}
 W=$(mktemp -d) || die "no temp dir"
 trap 'rm -rf "$W"' EXIT
 get() { curl -fsS --max-time 30 -o "$2" "$1"; }
+# Release files may redirect (GitHub sends downloads to its file host); they are checked by signature, so following is safe.
+getrel() { curl -fsSL --max-redirs 5 --max-time 30 -o "$2" "$1"; }
 sha() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | awk '{print $1}'; }
 
 if [ -z "$TAG" ]; then
@@ -30,8 +32,8 @@ if [ -z "$TAG" ]; then
 fi
 [ -n "$MURL" ] || MURL=$REPO/releases/download/$TAG/manifest.txt
 [ -n "$SURL" ] || SURL=$MURL.sig
-get "$MURL" "$W/manifest.txt" || die "cannot fetch manifest $MURL"
-get "$SURL" "$W/manifest.txt.sig" || die "cannot fetch signature $SURL"
+getrel "$MURL" "$W/manifest.txt" || die "cannot fetch manifest $MURL"
+getrel "$SURL" "$W/manifest.txt.sig" || die "cannot fetch signature $SURL"
 
 # Signature first: nothing from the site is requested unless the manifest is signed by the release key.
 ssh-keygen -Y verify -f "$SIGNERS" -I releases@boxed.one -n boxed-web-release \
