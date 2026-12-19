@@ -2,6 +2,11 @@
 
 Security-relevant changes to the code in this repository, newest first. Each release has a tag like `web-YYYY.MM.DD` and a signed manifest on its GitHub release. Changes that don't touch security (layout, wording, colours) aren't listed. Dates are written YYYY-MM-DD. Each release links its signed manifest (`manifest.txt` and `manifest.txt.sig` on the GitHub release for its tag). The manifest covers every file, so `sh verify.sh` shows any change.
 
+## web-2026.12.19.4 (2026-12-19)
+
+- `web/js/keys.js`: new `documentMac`, an HMAC-SHA256 under the account's existing MAC key with its own label (`boxed-document-v1|`). The new Documents editor uses it to mark the `.docx` files the account wrote. A document whose mark is missing or doesn't match its Word parts opens read-only, so a file can't show one text in Boxed and another in Word. No new keys are made, and nothing new is sent to the server.
+- The Documents editor itself isn't crypto code and isn't in `web/js/`. Like every file the site serves, it's covered by the signed manifest.
+
 ## web-2026.12.19.3 (2026-12-19)
 
 - No changes to `web/js/`. New About page and updated wording about security reviews and the planned independent audit, so the manifest has new hashes for those pages.

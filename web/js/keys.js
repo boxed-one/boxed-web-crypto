@@ -660,6 +660,17 @@
     }
 
     /**
+     * Marks a document as written by this account (js/documents/doc-format.js): an HMAC, under the account's own MAC
+     * key, of a fingerprint of the document's Word parts. With its own label, so it can never stand in for a grant's
+     * MAC or the other way round. Null while locked.
+     */
+    async function documentMac(fingerprint) {
+        if (!currentIdentity || typeof fingerprint !== 'string' || !/^[0-9a-f]{64}$/.test(fingerprint)) return null;
+        const mac = await subtle.sign('HMAC', currentIdentity.macKey, enc.encode(`boxed-document-v1|${fingerprint}`));
+        return arrayBufferToBase64(mac);
+    }
+
+    /**
      * Which grant a stamp is for, sent with every confirm: the SHA-256 of the grant string, in hex. The server stamps
      * a row only if it still holds that very grant, so a key that replaced it since the browser looked (an upload-only
      * token or a locked app saving over the file) is left unstamped and checked on its own later.
@@ -2066,6 +2077,7 @@
         encryptFileKeyForRecipient,
         decryptFileKeyForCurrentUser,
         grantMac,
+        documentMac,
         confirmOwnGrants,
         confirmShareGrants,
         confirmLinkGrants,
