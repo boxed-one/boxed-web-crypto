@@ -2,9 +2,10 @@
 
 Security-relevant changes to the code in this repository, newest first. Each release has a tag like `web-YYYY.MM.DD` and a signed manifest on its GitHub release. Changes that don't touch security (layout, wording, colours) aren't listed. Dates are written YYYY-MM-DD. Each release links its signed manifest (`manifest.txt` and `manifest.txt.sig` on the GitHub release for its tag). The manifest covers every file, so `sh verify.sh` shows any change.
 
-## web-2026.12.19.6 (2026-12-19)
+## web-2026.12.19.7 (2026-12-20)
 
-- No changes to `web/js/`. The Documents editor gains page setup with headers, footers and page numbers, a table of contents, footnotes, comments and suggesting mode, and pages now show at their real paper size. Documents can also be downloaded as OpenDocument, Rich Text, plain text, a zipped web page and EPUB, all made in the browser. The zipped web page carries a Content-Security-Policy that blocks scripts and outside loads. The manifest has new hashes for those files and a new one, `/js/documents/doc-export.js`.
+- `web/js/html-safe.js`: adds `bxMoveToSpace` to the list of click actions pages may run, so "Move to another space…" in the My Files menus opens its dialog (the click was blocked before). The list still only runs named functions; no other actions were added.
+- No other changes to `web/js/`. The Documents editor has a new header, and the dashboard shows upload and download progress in the tab title (percentages only, never file names) from a new file, `/js/title-progress.js`. These aren't crypto code; like every file the site serves, they're covered by the signed manifest.
 
 ## web-2026.12.19.5 (2026-12-19)
 
