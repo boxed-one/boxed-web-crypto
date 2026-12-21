@@ -2,6 +2,10 @@
 
 Security-relevant changes to the code in this repository, newest first. Each release has a tag like `web-YYYY.MM.DD` and a signed manifest on its GitHub release. Changes that don't touch security (layout, wording, colours) aren't listed. Dates are written YYYY-MM-DD. Each release links its signed manifest (`manifest.txt` and `manifest.txt.sig` on the GitHub release for its tag). The manifest covers every file, so `sh verify.sh` shows any change.
 
+## web-2026.12.21.7 (2026-12-21)
+
+- Not security-relevant: My Files shows an Added column again, beside Modified, and the docs say so. No published file changes; the manifest has new hashes for those files.
+
 ## web-2026.12.21.6 (2026-12-21)
 
 - `web/js/html-safe.js`: the list of page actions a button may call adds the My Files row quick actions (share, download link, favorite, download, move to trash), which run the same actions as the item's menu; nothing else changes.
