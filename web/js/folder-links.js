@@ -389,21 +389,35 @@
   // Which of the owner's folders have a link, for the folder menu (Create or Manage). Filled by load(); a menu opened
   // before it's filled says Create, and the dialog then finds the link and offers to manage or finish it.
   let linked = null;
+  // My Files redraws its Link tags on folders when this changes (bxSyncFolderLinkTags)
+  const changed = () => {
+    try {
+      if (typeof document !== 'undefined' && document.dispatchEvent && typeof CustomEvent === 'function') document.dispatchEvent(new CustomEvent('bx-folder-links-changed'));
+    } catch (e) { /* no page to tell */ }
+  };
   async function load() {
     const data = await call('list');
     linked = new Map(data.links.map((l) => [Number(l.folder_id), l]));
+    changed();
     return data.links;
   }
   const linkFor = (folderId) => (linked && linked.get(Number(folderId))) || null;
+  /** A link that's set up and turned on: the folder shows a Link tag */
+  const hasLink = (folderId) => {
+    const l = linkFor(folderId);
+    return !!l && l.state === 'active' && Number(l.is_active) !== 0;
+  };
   function remember(folderId, linkId) {
     if (!linked) linked = new Map();
     linked.set(Number(folderId), { link_id: Number(linkId), folder_id: Number(folderId), state: 'active', is_active: 1 });
+    changed();
   }
   function forget(folderId) {
     if (linked) linked.delete(Number(folderId));
+    changed();
   }
 
-  window.BoxedFolderLinks = { create, finishDraft, addItems, review, leaveOut, autoAdd, afterUpload, afterSave, urlFor, call, load, linkFor, remember, forget, MAX_FILES, MAX_FOLDERS };
+  window.BoxedFolderLinks = { create, finishDraft, addItems, review, leaveOut, autoAdd, afterUpload, afterSave, urlFor, call, load, linkFor, hasLink, remember, forget, MAX_FILES, MAX_FOLDERS };
 
   /**
    * Watches this tab's finished uploads (js/direct-upload.js, Notes, the document editor: all finish through

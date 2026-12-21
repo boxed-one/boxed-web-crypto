@@ -2,6 +2,12 @@
 
 Security-relevant changes to the code in this repository, newest first. Each release has a tag like `web-YYYY.MM.DD` and a signed manifest on its GitHub release. Changes that don't touch security (layout, wording, colours) aren't listed. Dates are written YYYY-MM-DD. Each release links its signed manifest (`manifest.txt` and `manifest.txt.sig` on the GitHub release for its tag). The manifest covers every file, so `sh verify.sh` shows any change.
 
+## web-2026.12.21.6 (2026-12-21)
+
+- `web/js/html-safe.js`: the list of page actions a button may call adds the My Files row quick actions (share, download link, favorite, download, move to trash), which run the same actions as the item's menu; nothing else changes.
+- `web/js/folder-links.js`: tells the page when the list of folder links changes, and says whether a folder has a turned-on link, so My Files can show a Link tag. No change to keys or sealing.
+- Not security-relevant, also in this release: a Modified column and hover quick actions in My Files, "Share within Boxed" wording, a tighter sidebar, a new Notes icon, dialogs fading out once on close, and the docs pages. The manifest has new hashes for those files.
+
 ## web-2026.12.21.5 (2026-12-21)
 
 - `web/js/html-safe.js`: the list of page actions a menu button may call adds the folder menu's Create download link and Manage download link, which web-2026.12.21.4 left off, so those items did nothing.
