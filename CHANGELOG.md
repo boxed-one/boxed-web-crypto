@@ -2,6 +2,10 @@
 
 Security-relevant changes to the code in this repository, newest first. Each release has a tag like `web-YYYY.MM.DD` and a signed manifest on its GitHub release. Changes that don't touch security (layout, wording, colours) aren't listed. Dates are written YYYY-MM-DD. Each release links its signed manifest (`manifest.txt` and `manifest.txt.sig` on the GitHub release for its tag). The manifest covers every file, so `sh verify.sh` shows any change.
 
+## web-2026.12.21.5 (2026-12-21)
+
+- `web/js/html-safe.js`: the list of page actions a menu button may call adds the folder menu's Create download link and Manage download link, which web-2026.12.21.4 left off, so those items did nothing.
+
 ## web-2026.12.21.4 (2026-12-21)
 
 - New `web/js/folder-link-keys.js`, `web/js/folder-links.js`, `web/js/folder-link-landing.js`: folder download links. The owner's browser makes a random 32-byte link key and seals each folder and file (name, parent, and for a file its stored object) with AES-GCM under it, bound to the link and item (`boxed-folder-link-v1|<link>|<item>`), and locks each file key the same way (`boxed-folder-link-key-v1|…`). The key travels only after `#`. The owner keeps a copy sealed with the account's name key, bound to the folder, so the server can't swap in a key of its own for later additions. Files whose key the browser can't confirm as the account's own aren't added. The visitor's browser builds the folder from the sealed parents, not the server's list, and refuses a file whose storage address isn't the sealed object; contents are checked as they're decrypted. Test vector: `folder_link` in `sdk/spec/test-vectors.json`.
