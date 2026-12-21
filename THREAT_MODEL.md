@@ -9,6 +9,7 @@ Boxed is end-to-end encrypted storage. Files and names are encrypted on your dev
 - File contents, including old versions and the trash.
 - File and folder names, with the file type sealed inside.
 - Thumbnails, photo dates and places, comments, notes and activity entries.
+- Documents, including their comments and suggestions. The editor, imports and exports run in the browser, and each document is stored as an encrypted Word file.
 - Your private key. It is stored only in locked form.
 - The keys of shares, links and computers you connect.
 
@@ -133,4 +134,5 @@ These aren't things the encryption can defend against:
 - **A passkey that syncs** (iCloud Keychain, Google Password Manager, a password manager) is as safe as that account. A security key or a passkey kept on one device is safest.
 - **A token or computer for All spaces** holds the keys of every space it was given, so it opens them without their encryption passwords. Prefer a token for one space.
 - **Whoever runs the service** holds your locked private key, so they could try password guesses against it. This is the general property of any password-protected key. It is why a strong, unique encryption password matters.
+- **Names on document comments and suggestions** are saved as text inside the document, so they're labels, not proof of who wrote them.
 - **Strong encryption passwords matter.** Boxed can't reset a forgotten encryption password. The recovery key is the only way back in. Guessing is slow and expensive, but a weak password is still a weak password. The browser refuses short, common and patterned ones.

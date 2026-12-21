@@ -2,6 +2,10 @@
 
 Security-relevant changes to the code in this repository, newest first. Each release has a tag like `web-YYYY.MM.DD` and a signed manifest on its GitHub release. Changes that don't touch security (layout, wording, colours) aren't listed. Dates are written YYYY-MM-DD. Each release links its signed manifest (`manifest.txt` and `manifest.txt.sig` on the GitHub release for its tag). The manifest covers every file, so `sh verify.sh` shows any change.
 
+## web-2026.12.20.3 (2026-12-20)
+
+- No changes to `web/js/`. SECURITY.md and THREAT_MODEL.md now cover Documents: documents are encrypted Word files written, imported and exported in the browser, and the name on a comment or suggestion is a label, not proof of who wrote it. The homepage gains a Documents card.
+
 ## web-2026.12.20.2 (2026-12-20)
 
 - No changes to `web/js/`. The Documents editor gains styles, paragraph spacing, smart quotes, code blocks, picture size, position and captions, table cell colours and borders, links to headings, a selection toolbar and focus mode. Pasted content now has its internal markers (heading anchors, suggestion and formatting-change marks) removed, and the only new kind of link allowed is one to a heading in the same document (`#h` plus 8 hex characters). A document saved by a newer version opens read-only until the page is reloaded. The manifest has new hashes for the Documents files.

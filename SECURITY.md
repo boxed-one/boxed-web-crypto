@@ -10,6 +10,7 @@ This page lists what Boxed's server stores, field by field, and how to report a 
 | File and folder names | Sealed with your name key, padded to fixed lengths. The file type is sealed inside | No |
 | Thumbnails, photo dates and places | Sealed with a key derived from your name key | No |
 | Comments, notes, activity entries | Sealed | No |
+| Documents (text, comments, suggestions) | Ordinary encrypted `.docx` files, written, imported and exported in the browser. The document list is one encrypted file with no titles or text | No |
 | Your public key | As is | Yes. It is public |
 | Your private key | Locked with a key made from your encryption password (Argon2id, 64 MB, 3 passes), then wrapped again with a server key kept outside the database | No. It has neither your password nor the file keys |
 | A second copy of your private key | Locked with your recovery key. Another copy for each passkey you allow to unlock | No |
