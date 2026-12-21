@@ -65,5 +65,20 @@ v.vectors.delivery = { token, delivery_key: hex(parsed.deliveryKey), grant_b64: 
     mac_b64: bc.toBase64(new Uint8Array(await subtle.sign('HMAC', deliveryKey, enc.encode(`boxed-api-delivery-v1|${grant}`)))),
     notes: 'delivery_key = HKDF-SHA256(secret, salt=32 zero bytes, info="boxed-api-delivery-v1|"+public_id, 32 bytes); mac = HMAC-SHA256(delivery_key, message)' };
 
+// 7. Folder download link (website): an item and a file key sealed with the link key (httpdocs/js/folder-link-keys.js)
+const linkKey = fill(32, 0x40);
+const flLink = 7;
+const flItem = 'f12';
+const itemIv = fill(12, 0xc0);
+const itemPlain = JSON.stringify({ name: 'Report.pdf', parent: 'd3', stored_name: 'a1b2c3d4e5f60718293a4b5c6d7e8f90' });
+const itemAad = `boxed-folder-link-v1|${flLink}|${flItem}`;
+const flFileKey = fill(32, 0x80);
+const flKeyIv = fill(12, 0xd0);
+const flKeyAad = `boxed-folder-link-key-v1|${flLink}|${flItem}`;
+v.vectors.folder_link = { link_key: hex(linkKey), fragment: `k=${bc.toBase64Url(linkKey)}`, link_id: flLink, item_id: flItem,
+    item: { iv: hex(itemIv), aad: itemAad, plaintext: itemPlain, sealed_b64: bc.toBase64(await gcm(linkKey, itemIv, enc.encode(itemPlain), itemAad)) },
+    file_key: { raw: hex(flFileKey), iv: hex(flKeyIv), aad: flKeyAad, sealed_b64: bc.toBase64(await gcm(linkKey, flKeyIv, flFileKey, flKeyAad)) },
+    notes: 'The link key is the 32 bytes after #k= (base64url, no padding). sealed_b64 = base64(iv || AES-256-GCM ciphertext and tag) with the UTF-8 aad. An item\'s plaintext is JSON {name, parent ("d<folder id>" or null for the linked folder), stored_name (files only)}; item ids are "f<file id>" or "d<folder id>".' };
+
 writeFileSync(new URL('./test-vectors.json', import.meta.url), JSON.stringify(v, null, 2) + '\n');
 console.log('written');

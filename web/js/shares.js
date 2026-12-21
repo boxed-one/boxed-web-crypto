@@ -1620,6 +1620,8 @@
     async function catchUp() {
         if (catchingUp || !privateKey() || !window.BoxedNames.active()) return;
         catchingUp = true;
+        // Folder download links set to add automatically (js/folder-links.js); never holds up the shares
+        if (window.BoxedFolderLinks && typeof window.BoxedFolderLinks.autoAdd === 'function') window.BoxedFolderLinks.autoAdd().catch(() => {});
         try {
             let all = await mine(true);
             // Shares being stopped are finished; plain shares nobody has been in for a day (stopped before full

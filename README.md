@@ -98,6 +98,7 @@ flowchart LR
 | Name key | In your browser | Your public key | `web/js/names.js` |
 | Share key | In the owner's browser | Each member's public key, in signed key letters | `web/js/shares.js`, `web/js/share-places.js` |
 | Link key | In the browser that makes the link, kept after `#` | Never sent to the server | `web/js/link-keys.js` |
+| Folder link key | In the owner's browser when a folder link is made, kept after `#` | The owner's copy: the name key, bound to the folder | `web/js/folder-link-keys.js`, `web/js/folder-links.js` |
 | Computer key package | In your browser, when you approve a computer | That computer's public key | `web/js/device-seal.js` |
 
 ## File-by-file map
@@ -105,7 +106,7 @@ flowchart LR
 All files in `web/js/` are served by boxed.one unmodified.
 
 <details>
-<summary><strong>web/js/</strong>: 19 files plus the Argon2id build</summary>
+<summary><strong>web/js/</strong>: 23 files plus the Argon2id build</summary>
 
 | File | What it does |
 |---|---|
@@ -113,6 +114,10 @@ All files in `web/js/` are served by boxed.one unmodified.
 | `web/js/chunked-crypto.js` | File encryption and decryption in 16 MB pieces |
 | `web/js/keys.js` | Password stretching, the account key pair, locking and opening keys, file-key grants and their stamps |
 | `web/js/link-keys.js` | Keys and secrets of download links and request links |
+| `web/js/folder-link-keys.js` | Sealing a folder link's items and file keys with its link key, and reading the key from the address |
+| `web/js/folder-links.js` | Making and updating folder links in the owner's browser: which files it vouches for, and the owner's copy of the link key |
+| `web/js/link-preview.js` | The preview on a download link's page: hands the decrypted file once to a sealed-off frame (no network, no access to the page or the key), and checks what the frame may say |
+| `web/js/folder-link-landing.js` | The folder link's page: opens the items, builds the folders from what was sealed, and checks each file before and while it's decrypted |
 | `web/js/device-seal.js` | Sealing a key package to a computer that signs in with `boxed login` |
 | `web/js/form-seal.js` | Sealing form answers and signatures for the form's owner |
 | `web/js/inbox-link-secret.js` | The secret in an Inbox link's address, used to confirm where a file came from |

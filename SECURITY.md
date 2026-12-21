@@ -19,6 +19,7 @@ This page lists what Boxed's server stores, field by field, and how to report a 
 | Share keys | Locked to each member's public key, in key letters signed by whoever made them | No |
 | Member lists of shares | Signed by the owner (and by Admins the owner named) | Yes, as lists. It can't change them without the signatures failing |
 | Download link keys | Never sent. They are in the part of the address after `#` | No. Boxed stores the file key sealed with the link key |
+| Folder download links | Each folder and file in the link sealed with the link key (its name, its folder, and which stored file it is), each file key sealed with it too, and the owner's copy of the link key sealed with the name key | No. Boxed sees how many items a link has and which of your files and folders they are |
 | Your login | A hash of your sign-in secret, wrapped with a server key. Never your password | No |
 | Passwords, PINs and link passwords | Hashes, wrapped with a server key | No |
 | Share and Inbox link tokens | A hash | Looked up by hash |

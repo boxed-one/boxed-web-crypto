@@ -102,6 +102,7 @@ These are the limits of sharing with accounts, as listed on https://boxed.one/se
 - **An Uploader's signature covers the file and its key, not its name.**
 - **Catch-up from SDK and command line versions before 1.13.0** doesn't check your stamp on each file key before sharing it with a folder. Use 1.13.0 or newer for `boxed catch-up`, `boxed sync` and `boxed mcp`.
 - **Files sent to a shared folder** through a request link, Accept or Save to reach the people in it only after your browser has checked them. A file it can't check waits until you open it yourself and confirm it.
+- **Folder download links:** anyone who opened one keeps the keys of what was in it then. Revoking the link, or changing a file afterwards, stops new downloads but doesn't take back what they already have. The server knows which of your files and folders are in a link (not their names), and could hide an item from a visitor; it can't make a visitor's browser open a different file, name or folder layout than the one you added.
 - **Shares moved to a space update from your default space.** After a share's key changes, the space shows "Needs your default space" until you open your default space once.
 
 ### Removing someone

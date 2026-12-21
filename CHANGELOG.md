@@ -2,6 +2,15 @@
 
 Security-relevant changes to the code in this repository, newest first. Each release has a tag like `web-YYYY.MM.DD` and a signed manifest on its GitHub release. Changes that don't touch security (layout, wording, colours) aren't listed. Dates are written YYYY-MM-DD. Each release links its signed manifest (`manifest.txt` and `manifest.txt.sig` on the GitHub release for its tag). The manifest covers every file, so `sh verify.sh` shows any change.
 
+## web-2026.12.21.4 (2026-12-21)
+
+- New `web/js/folder-link-keys.js`, `web/js/folder-links.js`, `web/js/folder-link-landing.js`: folder download links. The owner's browser makes a random 32-byte link key and seals each folder and file (name, parent, and for a file its stored object) with AES-GCM under it, bound to the link and item (`boxed-folder-link-v1|<link>|<item>`), and locks each file key the same way (`boxed-folder-link-key-v1|…`). The key travels only after `#`. The owner keeps a copy sealed with the account's name key, bound to the folder, so the server can't swap in a key of its own for later additions. Files whose key the browser can't confirm as the account's own aren't added. The visitor's browser builds the folder from the sealed parents, not the server's list, and refuses a file whose storage address isn't the sealed object; contents are checked as they're decrypted. Test vector: `folder_link` in `sdk/spec/test-vectors.json`.
+- `web/js/shares.js`: catch-up also adds changes to folder links set to add automatically (never files someone else added).
+- `web/js/bulk-download.js` (not published): Download all for a folder link's page.
+- New `web/js/link-preview.js`: a download link's page shows documents, PDFs and pictures. The file is decrypted in the visitor's browser by the link page as before, then handed once by postMessage to a new `preview-sandbox` frame (`sandbox="allow-scripts"`, no network); only a fixed list of messages from the frame reaches the page. A link with no download limit previews without counting a download.
+- `web/js/html-safe.js`: the list of page actions a menu button may call adds the Photos right-click menu's own action; nothing else changes.
+- Not security-relevant, also in this release: the Photos right-click menu, text boxes at 16px on phones (no zoom on focus), folder link pages in My Files and Shared, and the docs pages. The manifest has new hashes for those files.
+
 ## web-2026.12.21.3 (2026-12-21)
 
 - `web/js/shares.js`: sharing a folder that holds this account's own empty shares (left by opening the sharing dialog) stops those first and then shares the folder. The browser stops one only if it's one of its own plain shares with nobody in it, both by the server's counts and by the member list the owner signed, so a server can't use this to get a share with people stopped. Anything with people, a Team Folder or a computer inside still blocks the folder share.
