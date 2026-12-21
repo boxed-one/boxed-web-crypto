@@ -811,6 +811,35 @@
     }
 
     /**
+     * True if one of this account's own file keys can be shared without asking anyone: it carries this account's stamp
+     * for that very grant, or this device can vouch for it now (a proof from a request link, a folder token or a share
+     * member, checked exactly as at unlock), in which case it is stamped too. Never asks the person; false otherwise,
+     * and the file waits until they open it and say yes. row: { id, owner_grant, grant_mac }.
+     */
+    async function grantConfirmed(row) {
+        if (!currentIdentity || !row || typeof row.owner_grant !== 'string' || row.owner_grant === '') return false;
+        const expected = await grantMac(row.owner_grant);
+        if (row.grant_mac) return row.grant_mac === expected;
+        const id = Number(row.id);
+        if (!Number.isSafeInteger(id) || id <= 0) return false;
+        try {
+            const one = await getGrants(`action=unconfirmed_one&kind=file&id=${id}`);
+            const item = one.item;
+            if (!item || item.grant !== row.owner_grant) return false;
+            const mac = await vouchFor(item, 'file');
+            if (!mac || mac !== expected) return false;
+            await postGrants('confirm', { kind: 'file', items: [{ id, mac, grant_hash: await grantHash(row.owner_grant) }] });
+            return true;
+        } catch (e) { return false; }
+    }
+
+    /** The same for an older version's key: only its stamp counts (versions never hold anything up) */
+    async function versionGrantConfirmed(row) {
+        if (!currentIdentity || !row || typeof row.owner_grant !== 'string' || !row.owner_grant_mac) return false;
+        return row.owner_grant_mac === await grantMac(row.owner_grant);
+    }
+
+    /**
      * Vouches for one file or version as it's opened. ok: it's now confirmed (no need to ask). linkTitle: the request
      * link the server says sent it (its current title, or the one saved when it was deleted), or null; for the
      * question's wording only, never as proof.
@@ -2080,6 +2109,8 @@
         documentMac,
         confirmOwnGrants,
         confirmShareGrants,
+        grantConfirmed,
+        versionGrantConfirmed,
         confirmLinkGrants,
         // "Trust them all" for files from before origins were kept: stamps at most `limit` of the rows legacy_list returns
         trustLegacy,

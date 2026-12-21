@@ -2,6 +2,15 @@
 
 Security-relevant changes to the code in this repository, newest first. Each release has a tag like `web-YYYY.MM.DD` and a signed manifest on its GitHub release. Changes that don't touch security (layout, wording, colours) aren't listed. Dates are written YYYY-MM-DD. Each release links its signed manifest (`manifest.txt` and `manifest.txt.sig` on the GitHub release for its tag). The manifest covers every file, so `sh verify.sh` shows any change.
 
+## web-2026.12.21 (2026-12-21)
+
+- `web/js/shares.js`, new `web/js/share-unshare.js`: **Stop sharing** removes a share entirely. The owner's browser re-locks every name the share's key locked (including items moved out of it) with the owner's own name key, then the share is deleted; a closed tab finishes on the next visit. A name that can't be opened becomes "Unnamed file" or "Unnamed folder".
+- `web/js/shares.js`, `web/js/keys.js`: catch-up (and any run other than the owner's own first share of an item) never wraps a file key only the owner's key opens for a share unless the key carries the owner's stamp or a proof the browser checks (`grantConfirmed`). Others are listed as waiting for the owner to check them.
+- `web/js/shares.js`: the owner's first share of an item wraps the files already in it only while the share's key is the one that browser just made (checked by its SHA-256), so a server can't pass off an existing share as new to get unchecked keys shared. Thumbnails are offered for a share only once their file is shared.
+- Request links, Inbox Accept and Save to can put files into the owner's shared folders; such a file is hidden from members until the owner's browser has shared its key under the share key.
+- `web/js/names.js`: a share-locked name that can't be opened shows as "A shared item".
+- Not security-relevant, also in this release: Documents and My Files fixes (Show in My Files, Favorites, labels and markers). The manifest has new hashes for those files and the docs pages.
+
 ## web-2026.12.20.5 (2026-12-20)
 
 - `web/js/passkeys.js`: a passkey sign-in now sends whether **Keep me signed in** is ticked (a yes/no). Nothing else changed in the passkey code; staying signed in never opens files, which still need the encryption password, PIN or Stay unlocked.

@@ -121,6 +121,7 @@ All files in `web/js/` are served by boxed.one unmodified.
 | `web/js/password-check.js` | Strength rules and the breached-password range check (first 5 characters of a SHA-1 hash only) |
 | `web/js/names.js` | Name key, sealing and opening names, sealed activity entries |
 | `web/js/shares.js` | Share keys, signed member lists, key letters, safety codes |
+| `web/js/share-unshare.js` | Stop sharing: re-locks every name a share's key locked with the owner's own key |
 | `web/js/share-places.js` | Placing a share in one of your spaces |
 | `web/js/grant-ack.js` | Confirming where files came from, before they open |
 | `web/js/confirm-its-you.js` | Asking for a password before a sensitive action |

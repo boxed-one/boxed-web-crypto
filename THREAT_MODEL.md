@@ -100,11 +100,17 @@ These are the limits of sharing with accounts, as listed on https://boxed.one/se
 - **What's listed in a share:** the server decides which items appear in a shared folder and where. It can't read them, but it could hide items from members or show them in a different folder of the share. Names inside a share aren't tied to their item, so within one share it could swap two names.
 - **Leaving and declining aren't signed.** A server could pretend someone left or declined, which only takes their access away; it could do that anyway.
 - **An Uploader's signature covers the file and its key, not its name.**
+- **Catch-up from SDK and command line versions before 1.13.0** doesn't check your stamp on each file key before sharing it with a folder. Use 1.13.0 or newer for `boxed catch-up`, `boxed sync` and `boxed mcp`.
+- **Files sent to a shared folder** through a request link, Accept or Save to reach the people in it only after your browser has checked them. A file it can't check waits until you open it yourself and confirm it.
 - **Shares moved to a space update from your default space.** After a share's key changes, the space shows "Needs your default space" until you open your default space once.
 
 ### Removing someone
 
-Removing someone or stopping a share cuts off their access on the server at once. The share then gets a new key, wrapped only for the people still in the share, and every file key and name is re-locked under it. File contents aren't re-encrypted.
+Removing someone cuts off their access on the server at once. The share then gets a new key, wrapped only for the people still in the share, and every file key and name is re-locked under it. File contents aren't re-encrypted.
+
+Stopping a share cuts off everyone's access at once, revokes the computers and API tokens limited to it and turns off its invite links. The owner's browser then re-locks every name that was locked with the share's key under the owner's own name key, and the share and all its keys are deleted.
+
+A file a request link, Inbox Accept or Save to puts into one of the owner's shared folders is hidden from the people in it until the owner's browser has checked its key (the link's proof, or the owner's own stamp) and shared it. The owner's browser, and SDK and command line 1.13.0 or newer, never share a file key that only the owner's key opens unless it carries such a check; a file without one waits until the owner opens it and confirms it.
 
 A removed member may have kept copies of files they opened, and the keys to them. If they later also got hold of the encrypted files, for example from the storage host, they could open files that existed while they were a member. Files added after they're removed are protected by the new key.
 

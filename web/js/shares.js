@@ -28,6 +28,7 @@
         if (!data || !data.success) {
             const error = new Error((data && data.message) || 'Something went wrong. Please try again.');
             error.status = response.status;
+            error.data = data;
             throw error;
         }
         return data;
@@ -954,24 +955,52 @@
      * Brings a share up to date from the owner's browser: wraps file keys that have no share grant yet and re-seals
      * names with the share's name key. Runs in batches until nothing is left. onProgress(done, remaining).
      */
-    async function prepare(shareId, onProgress) {
+    /**
+     * initialKey: the owner has just shared this item on purpose (shareItem made the share now, with a key whose
+     * SHA-256 this is), so what was already in it is shared as it always was, but only while the share's key is that one. Any other run (catch-up, a key change, an Editor's browser) never shares a key
+     * only the owner's key opens unless this browser can confirm it is this account's own (BoxedKeys.grantConfirmed).
+     */
+    async function prepare(shareId, onProgress, { initialKey = null } = {}) {
         const priv = await privateKeyOrAsk();
         if (!priv) throw Object.assign(new Error('Unlock Boxed to share.'), { needsKey: true });
         // Editors and Admins help too; they skip what only the owner's own key can open (files never granted yet)
         await mine(true);
         const isOwner = !!(mineCache && mineCache.owned.some((s) => s.id === Number(shareId)));
         let done = 0;
+        // Files only the owner's key opens that this browser can't confirm are this account's own: never shared,
+        // listed for the waiting notice (heldNotice) instead. Each is tried once per run.
+        const held = new Map();
+        const triedHeld = new Set();
+        const confirmed = (row) => window.BoxedKeys && typeof window.BoxedKeys.grantConfirmed === 'function' ? window.BoxedKeys.grantConfirmed(row) : Promise.resolve(false);
         const triedThumbs = new Set();
         const triedVersions = new Set(); // a version that can't be done now isn't asked for again in this run
+        // The owner's first share of an item wraps the files already in it, but only under the key this browser just
+        // made (initialKey: its SHA-256): a share key anyone else holds never gets a file this account can't confirm
+        const firstShareKey = async (id, version) => {
+            if (!initialKey || !isOwner || version !== 1) return false;
+            try { return b64(await crypto.subtle.digest('SHA-256', (await keysFor(id, version)).raw)) === initialKey; } catch (e) { return false; }
+        };
         for (let round = 0; round < 10000; round++) {
-            const todo = await api('pending', null, `&share=${shareId}`);
+            const todo = await api('pending', null, `&share=${shareId}${initialKey && isOwner ? '&initial=1' : ''}`);
             if (onProgress) onProgress(done, todo.remaining);
             const { id, key_version: version } = todo.share;
             if (id !== Number(shareId)) throw untrusted('the server answered for a different share');
             // Thumbnails don't hold up sharing: moved to the current key, or sealed from the owner's own, as they come
             const thumbsSaved = await prepareThumbs(id, version, todo, isOwner, triedThumbs).catch(() => 0);
             const versionsTodo = (todo.versions || []).filter((v) => !triedVersions.has(v.id));
-            const finish = () => { fillMissingThumbs(id, (todo.thumbs || {}).missing); return done; };
+            // The server's own list of unconfirmed ones: a filter only. One this device can vouch for now is stamped and
+            // comes back as ordinary work in the next round
+            let vouched = 0;
+            if (isOwner) {
+                for (const h of todo.held || []) {
+                    if (triedHeld.has(h.id)) { if (!held.has(h.id)) held.set(h.id, { id: h.id, folderId: h.folder_id }); continue; }
+                    triedHeld.add(h.id);
+                    if (await confirmed({ id: h.id, owner_grant: h.owner_grant, grant_mac: null })) vouched++;
+                    else held.set(h.id, { id: h.id, folderId: h.folder_id });
+                }
+            }
+            const finish = () => { fillMissingThumbs(id, (todo.thumbs || {}).missing); return { done, held: [...held.values()] }; };
+            if (vouched > 0) continue;
             if (!todo.remaining && !versionsTodo.length) {
                 if (thumbsSaved > 0) continue; // more may be waiting
                 return finish();
@@ -987,6 +1016,7 @@
             // Someone else's share only gets names already sealed for it, never this account's own names
             const nameOk = (sealed) => isOwner || new RegExp(`^n1\\.[fd]\\.s${id}v\\d+\\.`).test(String(sealed));
             const { nameKey } = await keysFor(id, version);
+            const initial = await firstShareKey(id, version);
             const keyId = todo.name_key_id;
             const files = [];
             for (const f of todo.files) {
@@ -1002,6 +1032,11 @@
                         if (!isOwner) { if (!f.needs_name || !nameOk(f.encrypted_name)) continue; }
                         else {
                             if (!f.owner_grant) throw new Error('A file in this folder has no key. It may still be uploading.');
+                            // Never a key this account can't confirm is its own (a wrong stamp, say): it waits instead
+                            if (!initial && !(await confirmed({ id: f.id, owner_grant: f.owner_grant, grant_mac: f.grant_mac || null }))) {
+                                held.set(f.id, { id: f.id, folderId: null });
+                                continue;
+                            }
                             fileKey = await window.BoxedKeys.decryptFileKeyForCurrentUser(priv, f.owner_grant);
                         }
                     }
@@ -1035,15 +1070,16 @@
                 triedVersions.add(ver.id);
                 let fileKey = null;
                 if (ver.old_grant && oldGrantOk(ver.old_grant, ver.file_id)) { try { fileKey = await unwrapGrant(ver.old_grant, ver.file_id); } catch (e) { fileKey = null; } }
-                if (!fileKey && isOwner && ver.owner_grant) {
+                if (!fileKey && isOwner && ver.owner_grant && window.BoxedKeys && typeof window.BoxedKeys.versionGrantConfirmed === 'function'
+                    && await window.BoxedKeys.versionGrantConfirmed(ver)) {
                     try { fileKey = await window.BoxedKeys.decryptFileKeyForCurrentUser(priv, ver.owner_grant); } catch (e) { fileKey = null; }
                 }
                 // Anyone but the owner leaves a version with no share grant yet for the owner
                 if (fileKey) versions.push({ id: ver.id, k: await wrapFileKey(id, version, ver.file_id, fileKey) });
             }
             if (!files.length && !folders.length && !versions.length && !roles.length) {
-                // The rest waits for the owner; versions never hold up sharing
-                if (!isOwner || !todo.remaining) return finish();
+                // The rest waits for the owner; versions never hold up sharing; held files wait to be checked
+                if (!isOwner || !todo.remaining || todo.files.every((f) => held.has(f.id))) return finish();
                 throw new Error('Some items could not be prepared.');
             }
             await api('grants', { share: id, files, folders, versions, roles });
@@ -1068,17 +1104,29 @@
         if (!priv) throw Object.assign(new Error('Unlock Boxed to share.'), { needsKey: true });
         const me = await myKeys();
         const raw = crypto.getRandomValues(new Uint8Array(32));
+        // A first share wraps what's already in the item. The server's "new share" answer alone doesn't decide that:
+        // prepare checks the share key it really uses is this one, which no one else has been given
+        const freshKey = b64(await crypto.subtle.digest('SHA-256', raw));
         let created;
         try {
             const draft = { root_type: rootType, root_id: Number(rootId), owner_id: me.id };
-            created = await api('create', { root_type: rootType, root_id: Number(rootId), kind, wrapped_key: await sealOwnCopy(draft, 1, raw) });
+            const body = { root_type: rootType, root_id: Number(rootId), kind, wrapped_key: await sealOwnCopy(draft, 1, raw) };
+            try {
+                created = await api('create', body);
+            } catch (error) {
+                // Still being stopped (here or around it): finish that first, then try once more
+                const stopping = error.data && Number(error.data.stopping_share);
+                if (!stopping) throw error;
+                await runUnshare(stopping);
+                created = await api('create', body);
+            }
         } finally { raw.fill(0); }
         await mine(true);
         // Its key pair, signed now that the share has an id
         await ensureKeyPair(created.share.id);
         await mine(true);
-        await prepare(created.share.id, onProgress);
-        return created.share;
+        await prepare(created.share.id, onProgress, { initialKey: created.existing ? null : freshKey });
+        return { ...created.share, existing: !!created.existing };
     }
 
     /**
@@ -1296,17 +1344,67 @@
         } catch (e) { /* the files just ask later */ }
     }
 
-    /** The owner stops sharing with everyone: a new signed list naming nobody */
-    async function stopSharing(shareId) {
+    /**
+     * The owner stops sharing with everyone: a new signed list naming nobody, which also disconnects the share's
+     * computers and folder tokens and turns off its invite links. Then the full unshare (js/share-unshare.js) moves
+     * every name back to the owner's own key and the share is deleted. onProgress(left) while it does; wait: false
+     * returns once sharing has stopped and lets the rest finish in the background (BoxedShares.unsharing).
+     * Returns BoxedUnshare.finish's answer ({ done, recovered, unchecked }), or { done: false } with wait: false.
+     */
+    async function stopSharing(shareId, { onProgress, wait = true, reason = 'stop' } = {}) {
         await mine(true);
         const share = findShare(shareId);
-        if (!share) throw new Error('Please refresh the page and try again.');
-        await vouchBeforeChange(share);
-        const emptyList = await signList(share, () => []);
-        await api('stop', { share: share.id, member_list: emptyList });
-        await noteSigned(share, emptyList);
-        peopleCache.delete(share.id);
-        await mine(true);
+        if (!share || !mineCache.owned.includes(share)) throw new Error('Please refresh the page and try again.');
+        if (share.state !== 'stopping') {
+            await vouchBeforeChange(share);
+            const emptyList = await signList(share, () => []);
+            await api('stop', { share: share.id, member_list: emptyList, reason });
+            await noteSigned(share, emptyList);
+            peopleCache.delete(share.id);
+            await mine(true);
+        }
+        const running = runUnshare(share.id, onProgress);
+        if (!wait) { running.catch(() => {}); return { done: false, recovered: 0, unchecked: 0 }; }
+        // Sharing has stopped by now whatever happens next; the rest is finished on a later visit
+        return running.catch((error) => { error.stopped = true; throw error; });
+    }
+
+    // The unshares running in this tab, by share id (one each)
+    const unshareRuns = new Map();
+    function runUnshare(shareId, onProgress) {
+        const id = Number(shareId);
+        if (!window.BoxedUnshare) return Promise.resolve({ done: false, recovered: 0, unchecked: 0 });
+        if (!unshareRuns.has(id)) {
+            const run = window.BoxedUnshare.finish(id, { onProgress })
+                .catch((error) => { console.warn('Could not finish stopping a share:', error && error.message); throw error; })
+                .finally(() => unshareRuns.delete(id));
+            unshareRuns.set(id, run);
+        }
+        return unshareRuns.get(id);
+    }
+
+    // Sharing dialogs open in this tab: their shares are never unshared automatically while open
+    const openDialogs = new Set();
+    function dialogOpened(shareId) { openDialogs.add(Number(shareId)); }
+
+    /** A share with nobody in it, nothing syncing it and no way in: what opening the dialog alone leaves behind */
+    function emptyPlainShare(share) {
+        return !!share && share.state !== 'stopping' && share.kind === 'share' && !share.drive && !share.member_count && !share.token_count;
+    }
+
+    /**
+     * The sharing dialog closed. If opening it made the share (createdNow) and nobody was invited, the share was only
+     * made to show the dialog: it is undone at once. Never a Team Folder, a Shared Drive or a share already there.
+     */
+    async function dialogClosed(shareId, { createdNow = false } = {}) {
+        const id = Number(shareId);
+        openDialogs.delete(id);
+        if (!createdNow) return;
+        try {
+            await mine(true);
+            const share = mineCache.owned.find((s) => s.id === id);
+            if (emptyPlainShare(share)) await stopSharing(id, { reason: 'dialog' });
+        } catch (error) { console.warn('Could not undo the empty share:', error && error.message); }
     }
 
     /**
@@ -1457,12 +1555,69 @@
         await mine(true);
     }
 
+    /**
+     * Files a request link, Accept or Save to put into one of this account's shared folders wait, out of members'
+     * sight, until this browser has checked each key (BoxedKeys.grantConfirmed) and shared it with its name under the
+     * share key; the server then lets members see it. This is the normal bring-up-to-date run; it waits while the share's
+     * key is changing (the change's own run uses the new key). Returns { adopted, held }.
+     */
+    async function adoptWaiting(shareId) {
+        await mine(true);
+        const share = mineCache.owned.find((s) => s.id === Number(shareId));
+        if (!share || share.state === 'stopping') return { adopted: 0, held: [] };
+        if (share.rotate_needed || (share.prev_key_version !== null && share.prev_key_version !== undefined)) return { adopted: 0, held: [] };
+        const result = await prepare(share.id);
+        if (result.held && result.held.length) heldNotice(share.id, result.held, share.name || null);
+        return { adopted: result.done, held: result.held };
+    }
+
+    const AUTO_UNSHARE_HOURS = 24;
+
+    // Shares this visit has already told about files waiting to be checked
+    const toldHeld = new Set();
+    /**
+     * Files in one of this account's shared folders that are waiting for the owner to check them (prepare's held):
+     * one notice per share per visit. Clicking it opens the folder; opening a file asks before opening, and a yes
+     * stamps it so the next catch-up shares it.
+     */
+    function heldNotice(shareId, held, name) {
+        const id = Number(shareId);
+        if (!Array.isArray(held) || !held.length || toldHeld.has(id)) return;
+        toldHeld.add(id);
+        const n = held.length;
+        const where = name ? ` in ${name}` : ' in a shared folder';
+        const message = `${n} file${n === 1 ? '' : 's'}${where} ${n === 1 ? 'is' : 'are'} waiting for you to check ${n === 1 ? 'it' : 'them'} before people you share with can see ${n === 1 ? 'it' : 'them'}.`;
+        if (!window.showNotification) return;
+        const toast = window.showNotification(message, 'info');
+        const share = mineCache && mineCache.owned.find((s) => s.id === id);
+        const folderId = held.find((h) => h.folderId)?.folderId || (share && share.root_type === 'folder' ? share.root_id : null);
+        if (toast && typeof toast.addEventListener === 'function' && folderId && typeof window.openFolder === 'function') {
+            toast.style.cursor = 'pointer';
+            toast.addEventListener('click', () => window.openFolder(folderId, name || ''));
+        }
+    }
+    let toldResuming = false;
+
     async function catchUp() {
         if (catchingUp || !privateKey() || !window.BoxedNames.active()) return;
         catchingUp = true;
         try {
-            const all = await mine(true);
-            const owned = all.owned;
+            let all = await mine(true);
+            // Shares being stopped are finished; plain shares nobody has been in for a day (stopped before full
+            // unshare existed, or made by opening the sharing dialog) are unshared. Each tab only sees its own space's.
+            let unshared = false;
+            for (const share of all.owned) {
+                if (share.state === 'stopping') {
+                    if (!toldResuming) { toldResuming = true; if (window.showNotification) window.showNotification('Finishing stopping a share…', 'info'); }
+                    await runUnshare(share.id).catch(() => {});
+                    unshared = true;
+                } else if (emptyPlainShare(share) && !openDialogs.has(share.id) && Number(share.quiet_hours) >= AUTO_UNSHARE_HOURS) {
+                    await stopSharing(share.id, { reason: 'auto' }).catch((e) => console.warn('Could not unshare an empty share:', e && e.message));
+                    unshared = true;
+                }
+            }
+            if (unshared) all = await mine(true);
+            const owned = all.owned.filter((s) => s.state !== 'stopping');
             // Shares placed in this space are kept up from the default space, where the account's own keys are
             const joined = all.joined.filter((s) => !s.placed);
             if (!window.BoxedKeys.currentSpace || !window.BoxedKeys.currentSpace()) await refreshPlacements(joined);
@@ -1483,10 +1638,15 @@
                 const mineToRun = owned.includes(share);
                 // A share only API tokens and computers use (token_count) needs new files' keys too
                 if (mineToRun ? (!share.member_count && !share.token_count && !changingKey) : !changingKey) continue;
+                // A plain share with nobody in it gets no new key: it is unshared instead (above, once it's a day old)
+                if (mineToRun && emptyPlainShare(share)) continue;
                 try {
                     if (share.member_count || share.token_count || !mineToRun) await ensureKeyPair(share.id).catch(() => {});
                     if (share.rotate_needed) await rotate(share.id);
-                    else await prepare(share.id);
+                    else {
+                        const result = await prepare(share.id);
+                        if (mineToRun && result && result.held && result.held.length) heldNotice(share.id, result.held, share.name || null);
+                    }
                 } catch (e) { console.warn('Could not update a share:', e.message); }
             }
         } catch (e) {
@@ -1548,7 +1708,7 @@
     }
 
     // Anything that adds, renames or moves an item may touch a share
-    const CHANGING = /file_upload_handler\.php\?action=(rename_file|rename_folder|move_file|move_folder|restore_file|restore_version)|create_folder_handler\.php|direct_upload\.php|inbox\/manage_files\.php|upload\.php/;
+    const CHANGING = /file_upload_handler\.php\?action=(rename_file|rename_folder|move_file|move_folder|restore_file|restore_version)|create_folder_handler\.php|direct_upload\.php|inbox\/manage_files\.php|inbox\/links\.php\?action=deliveries|upload\.php/;
     if (typeof window.fetch === 'function') {
         const before = window.fetch;
         window.fetch = async function (input, init) {
@@ -1572,6 +1732,27 @@
         checkedThisUnlock = true;
         scheduleCatchUp(500);
     }, 10000);
+
+    /**
+     * A share that no longer exists (fully unshared): its keys, caches and remembered versions go. Share ids are never
+     * reused, so nothing else could be mistaken for it.
+     */
+    async function forgetShare(shareId) {
+        const id = Number(shareId);
+        for (const cache of [keyCache, pairCache]) for (const k of [...cache.keys()]) if (k.startsWith(`${id}:`)) cache.delete(k);
+        peopleCache.delete(id);
+        listCache.delete(id);
+        try {
+            const me = await myKeys();
+            const all = JSON.parse(localStorage.getItem(localMemorySlot(me)) || '{}');
+            if (all[id]) { delete all[id]; localStorage.setItem(localMemorySlot(me), JSON.stringify(all)); }
+        } catch (e) { /* no storage */ }
+        try {
+            const contacts = await loadContacts();
+            if (contacts.__shares && contacts.__shares[id]) { delete contacts.__shares[id]; await saveContacts(); }
+        } catch (e) { console.warn('Could not forget the share:', e && e.message); }
+        await mine(true).catch(() => {});
+    }
 
     function forget() {
         mineCache = null;
@@ -1897,9 +2078,11 @@
     }
 
     window.BoxedShares = {
+        /** Settles once every unshare running in this tab has finished or failed */
+        get unsharing() { return Promise.allSettled([...unshareRuns.values()]); },
         uploadInto, uploadTreeInto, createFolderIn, renameIn, trashIn, rotate, checkMemberUpload, checkUploadSigner, isOwnShare, openSharePub, ensureKeyPair, removeMember, vouchShare, changeRole, createTeamFolder, stopSharing, myKeys,
         api, mine, findShare, keysFor, placeShare, nameKeyFor, isShareGrant, unwrapGrant, wrapFileKey, openName, prepare, shareItem, thumbsFor, fillThumbs, isThumbType,
-        fingerprint, safetyCode, checkKey, markVerified, verifiedState, invite, catchUp, scheduleCatchUp, forget, sealRoleName,
+        fingerprint, safetyCode, checkKey, markVerified, verifiedState, invite, catchUp, scheduleCatchUp, forget, forgetShare, sharePrivateKey, dialogOpened, dialogClosed, heldNotice, adoptWaiting, sealRoleName,
         ensureTokenShare, tokenLabel, makeInviteLink, readInvite, confirmJoiners, linkNotes, saveLinkNotes,
         ROLES: { viewer: 'Viewer', editor: 'Editor', uploader: 'Uploader', admin: 'Admin' },
     };

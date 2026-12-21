@@ -8,6 +8,9 @@
     const IV_BYTES = 12;
     const PADDED_SIZES = [64, 128, 256, 512, 1024];
     const LOCKED_NAME = 'Locked name';
+    // A name locked with the key of a share that no longer exists (or this account is no longer in), as in old notifications
+    const SHARED_ITEM = 'A shared item';
+    const unopened = (sealed) => (String(sealed).split('.')[2] || '').startsWith('s') ? SHARED_ITEM : LOCKED_NAME;
     const encoder = new TextEncoder();
     const decoder = new TextDecoder();
 
@@ -532,7 +535,7 @@
         const values = {};
         if (isSealed(row.encrypted_name)) {
             const opened = await openOne(row.encrypted_name);
-            values.name = opened ? opened.name : LOCKED_NAME;
+            values.name = opened ? opened.name : unopened(row.encrypted_name);
             row.name = values.name;
             if (!opened || opened.kind === 'f') {
                 row.original_name = values.name;
@@ -545,7 +548,7 @@
         }
         if (isSealed(row.encrypted_old_name)) {
             const opened = await openOne(row.encrypted_old_name);
-            values.old = opened ? opened.name : LOCKED_NAME;
+            values.old = opened ? opened.name : unopened(row.encrypted_old_name);
         }
         if (isSealed(row.encrypted_detail)) {
             const opened = await openOne(row.encrypted_detail);
@@ -553,11 +556,11 @@
         }
         if (isSealed(row.encrypted_file_name)) {
             const opened = await openOne(row.encrypted_file_name);
-            row.file_name = opened ? opened.name : LOCKED_NAME;
+            row.file_name = opened ? opened.name : unopened(row.encrypted_file_name);
         }
         if (isSealed(row.encrypted_folder_name)) {
             const opened = await openOne(row.encrypted_folder_name);
-            row.folder_name = opened ? opened.name : LOCKED_NAME;
+            row.folder_name = opened ? opened.name : unopened(row.encrypted_folder_name);
         }
         if (values.name || values.detail) fillSentence(row, values);
     }
