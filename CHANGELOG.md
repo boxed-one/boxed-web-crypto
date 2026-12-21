@@ -2,6 +2,10 @@
 
 Security-relevant changes to the code in this repository, newest first. Each release has a tag like `web-YYYY.MM.DD` and a signed manifest on its GitHub release. Changes that don't touch security (layout, wording, colours) aren't listed. Dates are written YYYY-MM-DD. Each release links its signed manifest (`manifest.txt` and `manifest.txt.sig` on the GitHub release for its tag). The manifest covers every file, so `sh verify.sh` shows any change.
 
+## web-2026.12.21.3 (2026-12-21)
+
+- `web/js/shares.js`: sharing a folder that holds this account's own empty shares (left by opening the sharing dialog) stops those first and then shares the folder. The browser stops one only if it's one of its own plain shares with nobody in it, both by the server's counts and by the member list the owner signed, so a server can't use this to get a share with people stopped. Anything with people, a Team Folder or a computer inside still blocks the folder share.
+
 ## web-2026.12.21 (2026-12-21)
 
 - `web/js/shares.js`, new `web/js/share-unshare.js`: **Stop sharing** removes a share entirely. The owner's browser re-locks every name the share's key locked (including items moved out of it) with the owner's own name key, then the share is deleted; a closed tab finishes on the next visit. A name that can't be opened becomes "Unnamed file" or "Unnamed folder".

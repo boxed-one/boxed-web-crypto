@@ -1097,6 +1097,20 @@
         return openName(sealed);
     }
 
+    /**
+     * True when every id is one of this account's own plain shares with nobody in it, by the server's counts and by
+     * the member list the owner signed (which must be empty), and none has a sharing dialog open in this tab
+     */
+    async function allEmptyAndMine(ids) {
+        await mine(true);
+        for (const id of ids) {
+            const share = mineCache.owned.find((s) => s.id === Number(id));
+            if (!emptyPlainShare(share) || openDialogs.has(share.id)) return false;
+            try { if ((await verifiedList(share)).m.length) return false; } catch (e) { return false; }
+        }
+        return true;
+    }
+
     /** Makes a file or folder a share (or finds its existing share), then prepares it. Returns the share. */
     async function shareItem(rootType, rootId, onProgress, kind = 'share') {
         if (!window.BoxedNames.active()) throw new Error('Turn on encrypted names in Settings before sharing.');
@@ -1116,8 +1130,13 @@
             } catch (error) {
                 // Still being stopped (here or around it): finish that first, then try once more
                 const stopping = error.data && Number(error.data.stopping_share);
-                if (!stopping) throw error;
-                await runUnshare(stopping);
+                // Only this account's own empty shares inside the folder (left by opening the sharing dialog): stop
+                // those, then try once more. Each is checked here first, so nothing with people in it is stopped
+                const empty = error.data && Array.isArray(error.data.empty_inside) ? error.data.empty_inside.map(Number) : [];
+                if (stopping) await runUnshare(stopping);
+                else if (empty.length && rootType === 'folder' && await allEmptyAndMine(empty)) {
+                    for (const id of empty) await stopSharing(id, { reason: 'auto' });
+                } else throw error;
                 created = await api('create', body);
             }
         } finally { raw.fill(0); }
