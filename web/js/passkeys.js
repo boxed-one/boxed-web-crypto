@@ -44,6 +44,8 @@
         const done = await call('login_finish', {
             id: toText(credential.rawId), clientDataJSON: toText(r.clientDataJSON), authenticatorData: toText(r.authenticatorData),
             signature: toText(r.signature), userHandle: r.userHandle ? toText(r.userHandle) : null,
+            // Keep me signed in, as ticked on the sign-in page
+            keep_signed_in: !!(document.getElementById('keep-signed-in') || {}).checked,
         });
         if (!done.success) throw new Error(done.message || 'That passkey did not work.');
         return done.redirect || 'dashboard.php';

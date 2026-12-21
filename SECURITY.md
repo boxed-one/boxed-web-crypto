@@ -34,7 +34,7 @@ This page lists what Boxed's server stores, field by field, and how to report a 
 | Whether an email has an account (when someone looks it up) | Answered, unless you turned lookups off | Yes |
 | Support tickets | As written | Yes |
 
-If someone obtained a copy of Boxed's database, share and Inbox links, session ids and every password, PIN and sign-in hash are stored as hashes or wrapped with the server key. IP addresses, browsers and device names are stored sealed to each account. Locked private keys need both the server key and your encryption password. What's left readable is mainly email addresses, sizes, times and folder structure.
+If someone obtained a copy of Boxed's database, share and Inbox links, session ids, Keep me signed in tokens and every password, PIN and sign-in hash are stored as hashes or wrapped with the server key. IP addresses, browsers and device names are stored sealed to each account. Locked private keys need both the server key and your encryption password. What's left readable is mainly email addresses, sizes, times and folder structure.
 
 The [Privacy Policy](https://boxed.one/privacy.php) lists everything, with how long each item is kept.
 

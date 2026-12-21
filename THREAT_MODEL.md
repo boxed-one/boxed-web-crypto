@@ -73,7 +73,7 @@ Can sign in, but gets a locked session. Boxed sends no files, names or file keys
 
 ### Someone with your unlocked device
 
-Can do what you can. Auto-lock and Lock now clear keys from the page. Downloaded files are decrypted and no longer protected by Boxed.
+Can do what you can. Auto-lock and Lock now clear keys from the page. Downloaded files are decrypted and no longer protected by Boxed. If you ticked Keep me signed in, a closed browser opens Boxed signed in again for up to 30 days, but locked: your encryption password, PIN or Stay unlocked is still needed to open files.
 
 ### A browser extension with access to all sites
 
