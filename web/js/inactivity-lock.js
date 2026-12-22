@@ -448,6 +448,7 @@ class InactivityLock {
             document.getElementById('search-results-dropdown')?.classList.add('hidden');
             ['file-viewer-modal', 'file-actions-tooltip', 'bx-dl-dialog'].forEach((id) => document.getElementById(id)?.remove());
             document.querySelectorAll('.bx-ph-viewer').forEach((node) => node.remove());
+            if (window.BoxedTransfers) window.BoxedTransfers.cover(true);
         } catch (error) {
             console.warn('Could not clear the page for the lock screen:', error);
         }
