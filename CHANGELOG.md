@@ -2,6 +2,11 @@
 
 Security-relevant changes to the code in this repository, newest first. Each release has a tag like `web-YYYY.MM.DD` and a signed manifest on its GitHub release. Changes that don't touch security (layout, wording, colours) aren't listed. Dates are written YYYY-MM-DD. Each release links its signed manifest (`manifest.txt` and `manifest.txt.sig` on the GitHub release for its tag). The manifest covers every file, so `sh verify.sh` shows any change.
 
+## web-2026.12.22.1 (2026-12-22)
+
+- Not security-relevant: the activity window of an API token or computer is a wider table with search and filters (new file `js/token-activity.js`, in the manifest). Entries are still opened in your browser, and searching happens there: nothing you type is sent to Boxed. The docs pages changed too.
+- No change to the encryption code.
+
 ## web-2026.12.21.11 (2026-12-21)
 
 - Moving a file to Trash, by itself or with its folder, now ends its download link for good, as Revoke does. Before, the link was refused while the file was in Trash but worked again once the file was restored. This is a server change; no file in this repository changes.
