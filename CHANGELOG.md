@@ -2,6 +2,12 @@
 
 Security-relevant changes to the code in this repository, newest first. Each release has a tag like `web-YYYY.MM.DD` and a signed manifest on its GitHub release. Changes that don't touch security (layout, wording, colours) aren't listed. Dates are written YYYY-MM-DD. Each release links its signed manifest (`manifest.txt` and `manifest.txt.sig` on the GitHub release for its tag). The manifest covers every file, so `sh verify.sh` shows any change.
 
+## web-2026.12.21.11 (2026-12-21)
+
+- Moving a file to Trash, by itself or with its folder, now ends its download link for good, as Revoke does. Before, the link was refused while the file was in Trash but worked again once the file was restored. This is a server change; no file in this repository changes.
+- Not security-relevant, also in this release: sharing marks and quick actions on the Documents page, more quick actions in My Files, a people mark on Team Folders, and the docs pages. The manifest has new hashes for those files.
+- No change to the encryption code.
+
 ## web-2026.12.21.10 (2026-12-21)
 
 - A finished download link can be sent by email from the site, as it already could by text. A link's key then passes through Boxed and the email provider, so the page asks first every time. A request link is sent without its secret.
