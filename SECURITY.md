@@ -52,6 +52,7 @@ It is a filtered export from a private repository. It is built from an allowlist
 Found something? We want the report.
 
 - Use the contact form at https://boxed.one/contact.php?topic=security (choose "Security report").
+- Or email security@boxed.one. Email isn't end-to-end encrypted, so the form is more private.
 - Or read https://boxed.one/.well-known/security.txt for the current contact details.
 - Tell us how to reproduce it. A short set of steps is enough.
 
