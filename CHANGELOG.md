@@ -2,6 +2,11 @@
 
 Security-relevant changes to the code in this repository, newest first. Each release has a tag like `web-YYYY.MM.DD` and a signed manifest on its GitHub release. Changes that don't touch security (layout, wording, colours) aren't listed. Dates are written YYYY-MM-DD. Each release links its signed manifest (`manifest.txt` and `manifest.txt.sig` on the GitHub release for its tag). The manifest covers every file, so `sh verify.sh` shows any change.
 
+## web-2026.12.21.8 (2026-12-21)
+
+- THREAT_MODEL.md: boxed.one is now reached through Cloudflare. Added what Cloudflare can and can't see.
+- No change to the encryption code.
+
 ## web-2026.12.21.7 (2026-12-21)
 
 - Not security-relevant: My Files shows an Added column again, beside Modified, and the docs say so. No published file changes; the manifest has new hashes for those files.

@@ -31,11 +31,15 @@ The field-by-field list is in [SECURITY.md](SECURITY.md).
 
 ### Someone watching the network
 
-Can see that you connect to boxed.one, to the storage host and to the breached-password service, and how much data moves. Can't read or change anything useful. Everything is HTTPS, and file contents are encrypted before they leave your device.
+Can see that you connect to boxed.one (through Cloudflare), to the storage host and to the breached-password service, and how much data moves. Can't read or change anything useful. Everything is HTTPS, and file contents are encrypted before they leave your device.
 
 ### The storage host
 
 Holds the encrypted file pieces. Can see object sizes and when they're fetched. Can't read contents or names, and has no keys. It can lose or withhold data (see availability below).
+
+### Cloudflare
+
+Carries connections to boxed.one and protects the site from attacks. It handles the HTTPS connection, so it can see visitors' IP addresses, the pages they ask for, and what the browser and Boxed send each other: the metadata listed above, and files' names and keys in encrypted form. Can't read file contents or names, and never gets the part of a link after `#`. File pieces go straight to the storage host. Like Boxed, it is one of the parties that serve the website code, so "Whoever serves the website code" below applies to it too.
 
 ### The Boxed server and its database, and whoever has a copy of them
 
