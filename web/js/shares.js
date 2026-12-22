@@ -1188,6 +1188,18 @@
         return shareItem('folder', Number(made.folder.id), onProgress, 'team');
     }
 
+    /**
+     * A folder the account already has, made a Team Folder where it is. One already shared keeps its people. It ends with
+     * stopSharing: everyone is removed and it's a normal folder again. Returns the share.
+     */
+    async function makeTeamFolder(folderId, onProgress) {
+        const share = await shareItem('folder', Number(folderId), onProgress, 'team');
+        if (share.kind === 'team') return share;
+        await api('make_team', { share: share.id });
+        await mine(true);
+        return { ...share, kind: 'team' };
+    }
+
     // ---- People: safety codes and remembered keys --------------------------------------------------------------
 
     /** 30 digits for one person's keys (encryption and signing): SHA-512 iterated 5200 times, 6 groups of 5 digits */
@@ -1729,7 +1741,7 @@
     }
 
     // Anything that adds, renames or moves an item may touch a share
-    const CHANGING = /file_upload_handler\.php\?action=(rename_file|rename_folder|move_file|move_folder|restore_file|restore_version)|create_folder_handler\.php|direct_upload\.php|inbox\/manage_files\.php|inbox\/links\.php\?action=deliveries|upload\.php/;
+    const CHANGING = /file_upload_handler\.php\?action=(rename_file|rename_folder|move_file|move_folder|restore_file|restore_version|delete_folder|restore_folder)|create_folder_handler\.php|direct_upload\.php|inbox\/manage_files\.php|inbox\/links\.php\?action=deliveries|upload\.php/;
     if (typeof window.fetch === 'function') {
         const before = window.fetch;
         window.fetch = async function (input, init) {
@@ -2101,7 +2113,7 @@
     window.BoxedShares = {
         /** Settles once every unshare running in this tab has finished or failed */
         get unsharing() { return Promise.allSettled([...unshareRuns.values()]); },
-        uploadInto, uploadTreeInto, createFolderIn, renameIn, trashIn, rotate, checkMemberUpload, checkUploadSigner, isOwnShare, openSharePub, ensureKeyPair, removeMember, vouchShare, changeRole, createTeamFolder, stopSharing, myKeys,
+        uploadInto, uploadTreeInto, createFolderIn, renameIn, trashIn, rotate, checkMemberUpload, checkUploadSigner, isOwnShare, openSharePub, ensureKeyPair, removeMember, vouchShare, changeRole, createTeamFolder, makeTeamFolder, stopSharing, myKeys,
         api, mine, findShare, keysFor, placeShare, nameKeyFor, isShareGrant, unwrapGrant, wrapFileKey, openName, prepare, shareItem, thumbsFor, fillThumbs, isThumbType,
         fingerprint, safetyCode, checkKey, markVerified, verifiedState, invite, catchUp, scheduleCatchUp, forget, forgetShare, sharePrivateKey, dialogOpened, dialogClosed, heldNotice, adoptWaiting, sealRoleName,
         ensureTokenShare, tokenLabel, makeInviteLink, readInvite, confirmJoiners, linkNotes, saveLinkNotes,

@@ -2,6 +2,13 @@
 
 Security-relevant changes to the code in this repository, newest first. Each release has a tag like `web-YYYY.MM.DD` and a signed manifest on its GitHub release. Changes that don't touch security (layout, wording, colours) aren't listed. Dates are written YYYY-MM-DD. Each release links its signed manifest (`manifest.txt` and `manifest.txt.sig` on the GitHub release for its tag). The manifest covers every file, so `sh verify.sh` shows any change.
 
+## web-2026.12.22.2 (2026-12-22)
+
+- Moving a Team Folder, or a folder shared with people, to Trash now ends the sharing for good, whichever way it's done: a restored folder is a normal, unshared folder. Your browser finishes the change to new keys, as it does for Stop sharing. An existing folder can also be made a Team Folder, or turned back into a normal one, in place.
+- The question before a link's key is emailed or texted now also says how to end the link afterwards. Sending from a request link's window works again.
+- Not security-relevant, also in this release: a "Request Active" tag on folders and Documents as a system folder in My Files, layout fixes, and the docs pages. The manifest has new hashes for those files.
+- No change to the encryption code.
+
 ## web-2026.12.22.1 (2026-12-22)
 
 - Not security-relevant: the activity window of an API token or computer is a wider table with search and filters (new file `js/token-activity.js`, in the manifest). Entries are still opened in your browser, and searching happens there: nothing you type is sent to Boxed. The docs pages changed too.
