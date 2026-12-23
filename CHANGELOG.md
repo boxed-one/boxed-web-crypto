@@ -2,6 +2,14 @@
 
 Security-relevant changes to the code in this repository, newest first. Each release has a tag like `web-YYYY.MM.DD` and a signed manifest on its GitHub release. Changes that don't touch security (layout, wording, colours) aren't listed. Dates are written YYYY-MM-DD. Each release links its signed manifest (`manifest.txt` and `manifest.txt.sig` on the GitHub release for its tag). The manifest covers every file, so `sh verify.sh` shows any change.
 
+## web-2026.12.23.3 (2026-12-23)
+
+- `web/js/folder-links.js`: the owner can take single items out of a folder's download link. Their sealed names and keys are deleted from the server, and visitors lose them at once. Adding files automatically never brings back an item the owner removed or left out.
+- `web/js/folder-links.js`: the question about adding to a link now also comes after a move, paste or copy, not only an upload. Its new switch turns on adding automatically; items kept out before stay out.
+- `web/js/shares.js`: remembers which items in a shared folder wait for the owner's yes, so My Files can mark them. What is shared, and when, hasn't changed.
+- `web/js/html-safe.js`: four more named click actions for the menus above.
+- No changes to the encryption.
+
 ## web-2026.12.23.2 (2026-12-23)
 
 - New `web/js/places.js` and `web/js/place-review.js`: **place proofs**. Your browser stamps, with your account's own secret, which file key, name and folder go with each file, folder and version. Shares and folder links take in by themselves only what is proven all the way up to the item you shared. Anything else is listed by name and waits for your yes. Before, a server that moved a private file into a shared folder could have had your browser share it.

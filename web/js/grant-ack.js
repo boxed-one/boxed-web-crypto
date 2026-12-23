@@ -102,7 +102,7 @@
 .bx-ack-more input{width:16px;height:16px;margin:0;accent-color:oklch(0.62 0.11 165)}
 .bx-ack-row{display:flex;justify-content:flex-end;gap:8px;margin-top:20px}
 .bx-ack-btn{display:inline-flex;align-items:center;justify-content:center;min-height:38px;padding:0 16px;border-radius:10px;font:inherit;font-size:14px;font-weight:600;line-height:1;cursor:pointer;white-space:nowrap;transition:background .12s,filter .12s}
-.bx-ack-btn:focus-visible,.bx-ack-more input:focus-visible{outline:2px solid oklch(0.62 0.11 165);outline-offset:2px}
+.bx-ack-btn:focus-visible,.bx-ack-more input:focus-visible{outline:2px solid var(--bx-accent,#2f7d5b);outline-offset:2px}
 .bx-ack-btn.is-ghost{background:transparent;color:var(--bx-ink,#1f2328);border:1px solid var(--bx-line-2,#dcdfe4)}
 .bx-ack-btn.is-ghost:hover{background:var(--bx-raise,#f2f3f5)}
 .bx-ack-btn.is-primary{background:oklch(0.82 0.11 165);color:oklch(0.25 0.05 165);border:1px solid transparent;box-shadow:0 1px 2px rgba(15,23,42,.12)}

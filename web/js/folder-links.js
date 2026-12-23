@@ -232,6 +232,8 @@
     const { data, raw, key } = await linkKeyFor(linkId);
     try {
       const wanted = new Set(ids.map(String));
+      // Folders above an item that the link doesn't hold come with it (not what else is in them), or visitors couldn't see it
+      if (!(options && options.automatic)) for (const id of foldersAbove(data, wanted)) wanted.add(id);
       const automatic = !!(options && options.automatic);
       // Nothing goes in by itself unless the owner's browser signed that this link adds automatically
       if (automatic && (data.mode !== 'auto' || !(await rootOf(linkId, data)))) return { added: [], leftOut: { unconfirmed: [], locked: [] } };
@@ -248,6 +250,70 @@
       raw.fill(0);
     }
   }
+
+  /** What a link holds now, as ids ('f12', 'd5'), from its tree */
+  const inLinkNow = (data) => {
+    const left = new Set(data.left_out || []);
+    return new Set((data.held || []).filter((id) => !left.has(id)));
+  };
+
+  function foldersAbove(data, wanted) {
+    const has = inLinkNow(data);
+    const up = new Map([...data.folders.map((f) => [`d${f.id}`, f.parent_id]), ...data.files.map((f) => [`f${f.id}`, f.folder_id])]);
+    const out = new Set();
+    for (const id of wanted) {
+      for (let at = up.get(id), n = 0; at !== null && at !== undefined && n < 200; at = up.get(`d${at}`), n++) if (!has.has(`d${at}`)) out.add(`d${at}`);
+    }
+    return out;
+  }
+
+  /** ids, with everything inside the folders among them */
+  function withInside(rows, ids) {
+    const all = new Set(ids);
+    for (let before = -1; before !== all.size;) {
+      before = all.size;
+      for (const r of rows) if (r.parent !== null && r.parent !== undefined && all.has(`d${r.parent}`)) all.add(r.id);
+    }
+    return all;
+  }
+
+  /**
+   * Everything in a linked folder, for choosing what the link holds: {folderId, mode, items: [{id: 'f12', kind, parent,
+   * name, locked, in}]}, the linked folder itself left out.
+   */
+  async function contents(linkId) {
+    const data = await tree(`link_id=${Number(linkId)}`);
+    const has = inLinkNow(data);
+    const item = (kind, row, parent) => {
+      const id = `${kind === 'file' ? 'f' : 'd'}${row.id}`;
+      return { id, kind, parent: Number(parent), name: lockedName(row) ? 'Locked name' : row.name, locked: lockedName(row), in: has.has(id) };
+    };
+    return {
+      folderId: Number(data.folder_id), mode: data.mode,
+      items: [...data.folders.filter((f) => f.parent_id !== null).map((f) => item('folder', f, f.parent_id)), ...data.files.map((f) => item('file', f, f.folder_id))],
+    };
+  }
+
+  /** Puts items in a link, a folder with everything in it */
+  async function putIn(linkId, ids, onProgress) {
+    const inside = ids.some((id) => String(id)[0] === 'd') ? [...withInside((await contents(linkId)).items, ids.map(String))] : ids.map(String);
+    const done = await addItems(linkId, inside, onProgress);
+    itemsChanged();
+    return { ...done, missed: inside.filter((id) => !done.added.includes(id)) };
+  }
+
+  /** Takes items out of a link at once, a folder with everything in it. The files themselves stay where they are. */
+  async function takeOut(linkId, ids) {
+    const items = ids.map((id) => ({ kind: String(id)[0] === 'f' ? 'file' : 'folder', id: Number(String(id).slice(1)) }));
+    let removed = 0;
+    try {
+      for (let i = 0; i < items.length; i += BATCH) removed += Number((await call('remove', { link_id: Number(linkId), items: items.slice(i, i + BATCH) })).removed) || 0;
+    } finally { itemsChanged(); }
+    return removed;
+  }
+
+  /** The owner's links over a folder with what they hold in it, and the share it's in (My Files' icons and menus) */
+  const around = (folderId) => call('around', undefined, `folder_id=${Number(folderId)}`);
 
   /**
    * link_item is there when a member sent the item's current name: a rename, or the same name sealed again after a key
@@ -284,7 +350,7 @@
    * What changed in a link since its items were added, with names opened here: {new, changed, renamed, moved} as
    * [{id: 'f12', kind, name, others}] (at most 200 each; counts has every total), and gone (removed already).
    */
-  async function review(linkId) {
+  async function review(linkId, { all = false } = {}) {
     const status = await call('status', { link_id: Number(linkId) });
     const data = await tree(`link_id=${Number(linkId)}`);
     const rows = new Map([
@@ -293,15 +359,16 @@
     ]);
     const item = (id) => {
       const r = rows.get(id);
-      return { id, kind: id[0] === 'f' ? 'file' : 'folder', name: r && !lockedName(r.row) ? r.row.name : 'Locked name', others: !!(r && r.row.others) };
+      return { id, parent: r ? (r.kind === 'folder' ? r.row.parent_id : r.row.folder_id) : null, kind: id[0] === 'f' ? 'file' : 'folder', name: r && !lockedName(r.row) ? r.row.name : 'Locked name', others: !!(r && r.row.others) };
     };
     const ref = (x) => (typeof x === 'object' ? `${x.kind === 'file' ? 'f' : 'd'}${x.id}` : `f${x}`);
     const out = { counts: {}, gone: Number(status.gone) || 0, off: !!status.off };
     for (const part of ['new', 'changed', 'renamed', 'moved']) {
       const ids = [...new Set((status[part] || []).map(ref))];
       out.counts[part] = ids.length;
-      out[part] = ids.slice(0, REVIEW_SHOWN).map(item);
+      out[part] = (all ? ids : ids.slice(0, REVIEW_SHOWN)).map(item);
     }
+    if (all) out.folders = data.folders.map((f) => ({ id: Number(f.id), parent: f.parent_id === null ? null : Number(f.parent_id) }));
     return out;
   }
 
@@ -323,10 +390,11 @@
 
   /** Brings one automatic link up to date with what this browser vouches for */
   async function catchUpLink(linkId) {
-    const r = await review(linkId);
-    if (r.off) return;
+    const r = await review(linkId, { all: true });
+    if (r.off) return { added: [], review: r };
     const ids = pending(r);
-    if (ids.length) await addItems(linkId, ids, null, { automatic: true });
+    const done = ids.length ? await addItems(linkId, ids, null, { automatic: true }) : { added: [] };
+    return { added: done.added, review: r };
   }
 
   // Adding automatically: the owner's next visit (js/shares.js catchUp, on unlock and after changes) adds what
@@ -353,29 +421,71 @@
     return (await call('covering', undefined, `folder_id=${Number(folderId)}`)).links || [];
   }
 
+  const listed = (items) => items.slice(0, 3).map((i) => `“${i.name}”`).join(', ') + (items.length > 3 ? ` and ${(items.length - 3).toLocaleString()} more` : '');
+
   /**
-   * After this browser uploads into a folder: for each link over it, adds automatically or asks
-   * ask({text, actions: ['add', 'not_now']}) → 'add' | 'not_now'. Only the files this tab uploaded (ids) are offered,
-   * by name, with new folders, or a file in one would be in the link where visitors can't see it.
+   * After this tab put things into a folder (an upload, a drag, Move, Paste): for each link over it, adds automatically
+   * or asks ask(question) → 'add' | 'always' | 'not_now'. ids: what this tab put there (['f12', 'd5']; a folder counts
+   * with what's in it). Only those are offered, by name. seen: links already asked about in this round.
    */
-  async function afterUpload(folderId, ask, seen, uploaded) {
+  async function afterAdded(folderId, ids, ask, seen) {
     for (const l of await covering(folderId)) {
       if (seen) { if (seen.has(l.link_id)) continue; seen.add(l.link_id); }
-      if (l.mode === 'auto') { await catchUpLink(l.link_id); continue; }
+      if (l.mode === 'auto') {
+        const { added, review: r } = await catchUpLink(l.link_id);
+        const names = new Map([...r.new, ...r.changed, ...r.moved].map((i) => [i.id, i]));
+        const put = added.filter((id) => ids.has(id) && names.has(id)).map((id) => names.get(id));
+        if (added.length) itemsChanged();
+        if (put.length && !ask) tellCard({ icon: 'fa-link', title: 'Added to the download link', text: `People with the link can now get ${listed(put)}. This link adds new files by itself.` });
+        continue;
+      }
       if (l.mode !== 'ask') continue;
-      const r = await review(l.link_id);
-      const mine = [...r.new, ...r.changed].filter((i) => i.kind === 'file' && uploaded && uploaded.has(Number(i.id.slice(1))));
-      if (!mine.length) continue;
-      const ids = [...mine, ...r.new.filter((i) => i.kind === 'folder')].map((i) => i.id);
-      const n = mine.length;
-      const names = mine.slice(0, 3).map((i) => `“${i.name}”`).join(', ') + (n > 3 ? ` and ${(n - 3).toLocaleString()} more` : '');
-      const answer = await (ask || askBar)({
-        text: `This folder has a download link. Add ${names} to it, so people with the link get ${n === 1 ? 'it' : 'them'}?`,
-        actions: ['add', 'not_now'],
+      const r = await review(l.link_id, { all: true });
+      const rows = [...r.new, ...r.changed, ...r.moved];
+      const inside = withInside([...rows, ...r.folders.map((f) => ({ id: `d${f.id}`, parent: f.parent }))], [...ids]);
+      const mine = [...new Map(rows.filter((i) => inside.has(i.id)).map((i) => [i.id, i])).values()];
+      // New folders on their own have nothing for visitors yet; they come with the first file put in them
+      if (!mine.some((i) => i.kind === 'file' || r.moved.some((m) => m.id === i.id))) continue;
+      const files = mine.filter((i) => i.kind === 'file');
+      const tops = mine.filter((i) => !mine.some((p) => p.id === `d${i.parent}`));
+      const shown = tops.some((i) => i.kind === 'folder') ? tops : files;
+      const answer = await (ask || askCard)({
+        title: `Add to this folder's download link?`,
+        text: `This folder has a download link. Add ${shown.length === 1 ? listed(shown) : `these ${shown.length.toLocaleString()} items`} to it, so people with the link get ${shown.length === 1 ? 'it' : 'them'}?`,
+        items: shown, always: true, actions: ['add', 'not_now'],
       });
-      if (answer === 'add') await addItems(l.link_id, ids);
+      if (answer !== 'add' && answer !== 'always') continue;
+      await putInAsked(l.link_id, mine.map((i) => i.id), shown, answer === 'always', !ask);
     }
   }
+
+  /** The owner said yes. always: later files go in by themselves; what they'd kept back until now stays out. */
+  async function putInAsked(linkId, ids, shown, always, tell) {
+    const done = await addItems(linkId, ids);
+    if (always) await alwaysAdd(linkId);
+    itemsChanged();
+    if (!tell) return;
+    const missed = ids.filter((id) => !done.added.includes(id)).length;
+    if (missed && !done.added.length) tellCard({ icon: 'fa-circle-exclamation', title: 'Not added', text: `${listed(shown)} couldn't be added to the link. Nothing changed for people who have it.` });
+    else tellCard({
+      icon: 'fa-check', title: 'Added to the download link',
+      text: `${missed ? `${missed.toLocaleString()} couldn't be added. ` : ''}${always ? 'New files you add here will go in by themselves.' : `People with the link can now get ${listed(shown)}.`}`,
+    });
+  }
+
+  /**
+   * Turns on adding automatically from now on. What's still waiting is something the owner didn't say yes to, so it's
+   * left out first: it never goes public just because the setting changed. What someone else added keeps waiting in Review.
+   */
+  async function alwaysAdd(linkId) {
+    const waiting = (await review(linkId, { all: true })).new.filter((i) => !i.others).map((i) => i.id);
+    if (waiting.length) await leaveOut(linkId, waiting);
+    await setMode(linkId, 'auto');
+    await load().catch(() => {});
+  }
+
+  /** Files this browser uploaded, by number (uploaded: Set of file ids); see afterAdded */
+  const afterUpload = (folderId, ask, seen, uploaded) => afterAdded(folderId, new Set([...(uploaded || [])].map((id) => `f${Number(id)}`)), ask, seen);
 
   /**
    * After a note or document is saved: asked once per file in this tab; with Add, each later save is added too.
@@ -388,47 +498,33 @@
     for (const l of await covering(folderId)) {
       if (l.mode === 'auto') { await catchUpLink(l.link_id); continue; }
       if (l.mode !== 'ask') continue;
-      const r = await review(l.link_id);
+      const r = await review(l.link_id, { all: true });
       const id = `f${Number(fileId)}`;
-      if (![...r.new, ...r.changed, ...r.renamed, ...r.moved].some((i) => i.id === id)) continue;
+      const found = [...r.new, ...r.changed, ...r.renamed, ...r.moved].find((i) => i.id === id);
+      if (!found) continue;
       if (!choice) {
-        choice = await (ask || askBar)({ text: 'This file is in a folder with a download link. Add your changes to the link? Your later saves in this tab are added too.', actions: ['add', 'not_now'] });
+        choice = await (ask || askCard)({
+          title: 'Add your changes to the download link?', items: [found],
+          text: 'This file is in a folder with a download link. Add your changes to the link? Your later saves in this tab are added too.', actions: ['add', 'not_now'],
+        });
         choice = choice === 'add' ? 'add' : 'not_now';
         if (store) store.setItem(memo, choice);
       }
-      if (choice === 'add') await addItems(l.link_id, [id]); else return;
+      if (choice === 'add') { await addItems(l.link_id, [id]); itemsChanged(); } else return;
     }
   }
 
-  /** The page's question: a bar at the bottom with Add to link and Not now; Not now after a minute */
-  function askBar(q) {
-    return new Promise((resolve) => {
-      if (typeof document === 'undefined') { resolve('not_now'); return; }
-      const bar = document.createElement('div');
-      bar.className = 'bx-fl-ask';
-      bar.setAttribute('role', 'dialog');
-      bar.setAttribute('aria-live', 'polite');
-      bar.style.cssText = 'position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:10050;max-width:min(560px,calc(100vw - 32px));display:flex;gap:12px;align-items:center;flex-wrap:wrap;padding:14px 16px;border-radius:14px;background:var(--bx-panel,#fff);color:var(--bx-ink,#1f2328);border:1px solid var(--bx-line,#e6e7ea);box-shadow:0 12px 32px rgba(15,23,42,.18);font-size:14px';
-      const text = document.createElement('span');
-      text.style.cssText = 'flex:1 1 260px';
-      text.textContent = q.text;
-      const add = document.createElement('button');
-      add.type = 'button';
-      add.textContent = 'Add to link';
-      add.style.cssText = 'min-height:36px;padding:0 14px;border:0;border-radius:999px;background:oklch(0.62 0.11 165);color:#fff;font-weight:600;cursor:pointer';
-      const later = document.createElement('button');
-      later.type = 'button';
-      later.textContent = 'Not now';
-      later.style.cssText = 'min-height:36px;padding:0 14px;border:1px solid var(--bx-line,#e6e7ea);border-radius:999px;background:transparent;color:inherit;cursor:pointer';
-      let timer = null;
-      const done = (v) => { clearTimeout(timer); bar.remove(); resolve(v); };
-      add.addEventListener('click', () => done('add'));
-      later.addEventListener('click', () => done('not_now'));
-      bar.append(text, later, add);
-      document.body.appendChild(bar);
-      timer = setTimeout(() => done('not_now'), 60000);
-      add.focus();
+  // The page's own cards (js/corner-card.js), at the lower right
+  const card = (options) => (window.BoxedCornerCard ? window.BoxedCornerCard.show(options) : Promise.resolve({ action: null }));
+  function tellCard(options) { card({ ...options, seconds: 7 }); }
+  async function askCard(q) {
+    const answer = await card({
+      icon: 'fa-link', title: q.title, text: q.text, items: q.items, seconds: 60,
+      toggle: q.always ? { label: 'Always add new files to this link', hint: 'Only files you add yourself. You can change this in Publicly Shared.' } : null,
+      actions: [{ id: 'not_now', label: 'Not now' }, { id: 'add', label: 'Add to link', primary: true }],
     });
+    if (answer.action !== 'add') return 'not_now';
+    return answer.toggled ? 'always' : 'add';
   }
 
   /** The link's address again, from the owner's copy of its key (Publicly Shared's Copy link) */
@@ -440,6 +536,7 @@
   // Which of the owner's folders have a link, for the folder menu (Create or Manage). Filled by load(); a menu opened
   // before it's filled says Create, and the dialog then finds the link and offers to manage or finish it.
   let linked = null;
+  let whole = false; // the server's list arrived, so a folder that isn't in it has no link
   // My Files redraws its Link tags on folders when this changes (bxSyncFolderLinkTags)
   const changed = () => {
     try {
@@ -449,14 +546,23 @@
   async function load() {
     const data = await call('list');
     linked = new Map(data.links.map((l) => [Number(l.folder_id), l]));
+    whole = true;
     changed();
     return data.links;
   }
   const linkFor = (folderId) => (linked && linked.get(Number(folderId))) || null;
+  /** Whether this account has any folder link that's set up and turned on (true until the list has loaded) */
+  const any = () => !whole || [...linked.keys()].some((id) => hasLink(id));
   /** A link that's set up and turned on: the folder shows a Link tag */
   const hasLink = (folderId) => {
     const l = linkFor(folderId);
     return !!l && l.state === 'active' && Number(l.is_active) !== 0;
+  };
+  /** What a link holds changed: My Files draws its link icons again */
+  const itemsChanged = () => {
+    try {
+      if (typeof document !== 'undefined' && document.dispatchEvent && typeof CustomEvent === 'function') document.dispatchEvent(new CustomEvent('bx-folder-link-items-changed'));
+    } catch (e) { /* no page to tell */ }
   };
   function remember(folderId, linkId) {
     if (!linked) linked = new Map();
@@ -468,47 +574,92 @@
     changed();
   }
 
-  window.BoxedFolderLinks = { create, finishDraft, addItems, review, leaveOut, autoAdd, afterUpload, afterSave, setMode, urlFor, call, load, linkFor, hasLink, remember, forget, MAX_FILES, MAX_FOLDERS };
+  window.BoxedFolderLinks = { create, finishDraft, addItems, putIn, takeOut, contents, around, review, leaveOut, autoAdd, afterUpload, afterAdded, afterSave, setMode, urlFor, call, load, linkFor, hasLink, any, remember, forget, MAX_FILES, MAX_FOLDERS };
 
   /**
-   * Watches this tab's finished uploads (js/direct-upload.js, Notes, the document editor: all finish through
-   * direct_upload.php): new files ask once per link a little after the last one finishes; a saved file asks afterSave's
-   * question. Nothing is asked of an account with no folder links.
+   * Files this account shares with people reach them by themselves (js/shares.js). Once that's done, says so; anything
+   * Boxed can't confirm waits for the owner instead, and says that (heldNotice).
    */
+  async function tellShared(folderId, ids) {
+    const S = window.BoxedShares;
+    if (!S || typeof S.mine !== 'function' || typeof S.adoptWaiting !== 'function') return;
+    const { share_id: shareId } = await around(folderId);
+    const share = shareId && ((await S.mine()).owned || []).find((s) => Number(s.id) === Number(shareId) && s.state !== 'stopping' && Number(s.member_count) > 0);
+    if (!share) return;
+    const done = await S.adoptWaiting(share.id);
+    if (done.busy) return;
+    const held = new Set(done.held.map((h) => `${h.folder ? 'd' : 'f'}${h.id}`));
+    const n = [...ids].filter((id) => !held.has(id)).length;
+    if (!n || held.size) return; // part of it waits: heldNotice says which
+    const people = Number(share.member_count);
+    tellCard({
+      icon: 'fa-user-group', title: `Shared with ${people.toLocaleString()} ${people === 1 ? 'person' : 'people'}`,
+      text: `${n === 1 ? 'What you added is' : `The ${n.toLocaleString()} items you added are`} in a ${share.kind === 'team' ? 'Team Folder' : 'shared folder'}, so everyone in it can see ${n === 1 ? 'it' : 'them'}.`,
+    });
+  }
+
+  /**
+   * Watches what this tab puts into folders: finished uploads (js/direct-upload.js, Notes, the document editor: all finish
+   * through direct_upload.php), moves (a drag, Move, Paste after Cut) and copies. A little after the last one, asks once
+   * per link; a saved file asks afterSave's question. Nothing is asked of an account with no folder links.
+   */
+  const MOVES = /file_upload_handler\.php\?action=(move_file|move_folder|move_items|copy_file)(?:&|$)/;
+  function putBy(action, body, data) {
+    const to = action === 'move_folder' || action === 'move_items' ? body.target_folder_id : body.folder_id;
+    if (to === null || to === undefined || to === '' || !Number(to)) return null;
+    if (action === 'move_items') {
+      const ids = (data.results || []).filter((r) => r && r.success).map((r) => `${r.type === 'folder' ? 'd' : 'f'}${Number(r.id)}`);
+      return ids.length ? { to: Number(to), ids } : null;
+    }
+    if (!data.success) return null;
+    const id = action === 'move_folder' ? `d${Number(body.folder_id)}` : `f${Number(action === 'copy_file' ? data.file_id : body.file_id)}`;
+    return { to: Number(to), ids: [id] };
+  }
+
   function watchUploads() {
     const before = window.fetch;
     if (typeof before !== 'function') return;
-    const folders = new Map(); // folder id -> ids of the files this tab just put there
+    const folders = new Map(); // folder id -> what this tab just put there
     let timer = null;
     const flush = async () => {
       const list = [...folders];
-      const ids = new Set(list.flatMap(([, files]) => [...files]));
       folders.clear();
+      const ids = new Set(list.flatMap(([, put]) => [...put]));
+      for (const [f, put] of list) tellShared(f, put).catch(() => {});
+      if (!whole) await load().catch(() => {});
+      if (!linked || !linked.size) return;
       const seen = new Set();
-      for (const [f] of list) await afterUpload(f, null, seen, ids).catch(() => {});
+      for (const [f] of list) await afterAdded(f, ids, null, seen).catch((e) => tellCard({ icon: 'fa-circle-exclamation', title: 'The download link wasn\'t updated', text: e.message || 'Something went wrong. Please try again.' }));
+    };
+    const put = (to, ids, wait) => {
+      if (!folders.has(to)) folders.set(to, new Set());
+      ids.forEach((id) => folders.get(to).add(id));
+      clearTimeout(timer);
+      timer = setTimeout(flush, wait);
     };
     window.fetch = async function (input, init) {
       const response = await before.apply(this, arguments);
       try {
         const url = typeof Request !== 'undefined' && input instanceof Request ? input.url : String(input);
-        const m = /direct_upload\.php\?action=(complete|complete_batch)(?:&|$)/.exec(url);
-        if (m && response.ok && linked && linked.size) {
+        const up = /direct_upload\.php\?action=(complete|complete_batch)(?:&|$)/.exec(url);
+        const moved = up ? null : MOVES.exec(url);
+        if ((up || moved) && response.ok) {
           let body = {};
-          try { body = JSON.parse((init && typeof init.body === 'string' && init.body) || '{}'); } catch (e) { body = {}; }
+          try { body = JSON.parse((init && typeof init.body === 'string' && init.body) || '{}') || {}; } catch (e) { body = {}; }
           response.clone().json().then((data) => {
-            const results = m[1] === 'complete' ? [data] : ((data && data.results) || []);
-            const sent = m[1] === 'complete' ? [body] : (Array.isArray(body.uploads) ? body.uploads : []);
+            if (moved) {
+              const got = data && putBy(moved[1], body, data);
+              if (got) put(got.to, got.ids, 1200);
+              return;
+            }
+            const results = up[1] === 'complete' ? [data] : ((data && data.results) || []);
+            const sent = up[1] === 'complete' ? [body] : (Array.isArray(body.uploads) ? body.uploads : []);
             results.forEach((r, i) => {
               const item = r && r.success && r.item;
               if (!item || item.folder_id === null || item.folder_id === undefined) return;
-              if (sent[i] && sent[i].replaces_file_id) afterSave(item.id, item.folder_id).catch(() => {});
-              else {
-                const at = Number(item.folder_id);
-                if (!folders.has(at)) folders.set(at, new Set());
-                folders.get(at).add(Number(item.id));
-              }
+              if (sent[i] && sent[i].replaces_file_id) { if (linked && linked.size) afterSave(item.id, item.folder_id).catch(() => {}); }
+              else put(Number(item.folder_id), [`f${Number(item.id)}`], 2500);
             });
-            if (folders.size) { clearTimeout(timer); timer = setTimeout(flush, 2500); }
           }).catch(() => {});
         }
       } catch (e) { /* never in the way */ }
@@ -521,5 +672,7 @@
     watchUploads();
     const start = () => { if (document.getElementById('my-files-container') || document.querySelector('[data-page]')) load().catch(() => {}); };
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start); else setTimeout(start, 0);
+    // A page opened while the files are locked isn't given the list: asked again once they're unlocked
+    ['bx-session-unlocked', 'boxed:keys-proven'].forEach((e) => window.addEventListener(e, () => { if (!whole) start(); }));
   }
 })();

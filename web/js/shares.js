@@ -1108,7 +1108,7 @@
                 }
                 for (const d of todo.held_folders || []) held.set(`d${d}`, { id: Number(d), folder: true, folderId: Number(d) });
             }
-            const finish = () => { fillMissingThumbs(id, (todo.thumbs || {}).missing); return { done, held: [...held.values()] }; };
+            const finish = () => { if (isOwner) noteHeld(id, [...held.values()]); fillMissingThumbs(id, (todo.thumbs || {}).missing); return { done, held: [...held.values()] }; };
             if (!todo.remaining && !versionsTodo.length) {
                 if (thumbsSaved > 0) continue; // more may be waiting
                 return finish();
@@ -1817,14 +1817,26 @@
     async function adoptWaiting(shareId) {
         await mine(true);
         const share = mineCache.owned.find((s) => s.id === Number(shareId));
-        if (!share || share.state === 'stopping') return { adopted: 0, held: [] };
-        if (share.rotate_needed || await keyDue(share) || (share.prev_key_version !== null && share.prev_key_version !== undefined)) return { adopted: 0, held: [] };
+        if (!share || share.state === 'stopping') return { adopted: 0, held: [], busy: true };
+        if (share.rotate_needed || await keyDue(share) || (share.prev_key_version !== null && share.prev_key_version !== undefined)) return { adopted: 0, held: [], busy: true };
         const result = await prepare(share.id);
         if (result.held && result.held.length) heldNotice(share.id, result.held, share.name || null);
         return { adopted: result.done, held: result.held };
     }
 
     const AUTO_UNSHARE_HOURS = 24;
+
+    // What waits for the owner's OK in each of this account's shares, as this browser last found it. My Files marks these.
+    const heldIn = new Map();
+    function noteHeld(shareId, list) {
+        const ids = new Set(list.map((h) => `${h.folder ? 'd' : 'f'}${Number(h.id)}`));
+        const was = heldIn.get(Number(shareId));
+        heldIn.set(Number(shareId), ids);
+        if ((was ? was.size : 0) === ids.size && [...ids].every((i) => was && was.has(i))) return;
+        if (typeof document !== 'undefined' && document.dispatchEvent && typeof CustomEvent === 'function') document.dispatchEvent(new CustomEvent('bx-share-held'));
+    }
+    /** The share an item ('f12', 'd5') waits in, or null */
+    const waitingIn = (item) => { for (const [id, ids] of heldIn) if (ids.has(item)) return id; return null; };
 
     // Shares this visit has already told about files waiting to be checked
     const toldHeld = new Set();
@@ -1841,11 +1853,19 @@
         const what = held.every((h) => h.folder) ? 'folder' : held.some((h) => h.folder) ? 'item' : 'file';
         const where = name ? ` in ${name}` : ' in a shared folder';
         const message = `${n} ${what}${n === 1 ? '' : 's'}${where} ${n === 1 ? 'is' : 'are'} waiting for you to check ${n === 1 ? 'it' : 'them'} before people you share with can see ${n === 1 ? 'it' : 'them'}.`;
+        const check = () => reviewHeld(id).catch((e) => window.showNotification && window.showNotification(e.message || 'Something went wrong. Please try again.', 'error'));
+        if (window.BoxedCornerCard) {
+            window.BoxedCornerCard.show({
+                icon: 'fa-user-check', title: 'Waiting for your OK', text: message, seconds: 60,
+                actions: [{ id: 'later', label: 'Not now' }, { id: 'check', label: 'Check now', primary: true }],
+            }).then((answer) => { if (answer.action === 'check') check(); });
+            return;
+        }
         if (!window.showNotification) return;
         const toast = window.showNotification(message, 'info');
         if (toast && typeof toast.addEventListener === 'function' && window.BoxedPlaceReview) {
             toast.style.cursor = 'pointer';
-            toast.addEventListener('click', () => reviewHeld(id).catch((e) => window.showNotification(e.message || 'Something went wrong. Please try again.', 'error')));
+            toast.addEventListener('click', check);
         }
     }
     async function reviewHeld(shareId) {
@@ -2349,7 +2369,7 @@
         get unsharing() { return Promise.allSettled([...unshareRuns.values()]); },
         uploadInto, uploadTreeInto, createFolderIn, renameIn, trashIn, rotate, checkMemberUpload, checkUploadSigner, isOwnShare, openSharePub, ensureKeyPair, removeMember, vouchShare, changeRole, createTeamFolder, makeTeamFolder, stopSharing, myKeys,
         api, mine, findShare, keysFor, placeShare, nameKeyFor, isShareGrant, unwrapGrant, wrapFileKey, openName, prepare, shareItem, thumbsFor, fillThumbs, isThumbType,
-        fingerprint, safetyCode, checkKey, markVerified, verifiedState, invite, catchUp, scheduleCatchUp, forget, forgetShare, sharePrivateKey, dialogOpened, dialogClosed, heldNotice, reviewHeld, placesIn, adoptWaiting, sealRoleName,
+        fingerprint, safetyCode, checkKey, markVerified, verifiedState, invite, catchUp, scheduleCatchUp, forget, forgetShare, sharePrivateKey, dialogOpened, dialogClosed, heldNotice, reviewHeld, waitingIn, placesIn, adoptWaiting, sealRoleName,
         ensureTokenShare, tokenLabel, makeInviteLink, readInvite, confirmJoiners, linkNotes, saveLinkNotes, spaceNotes, saveSpaceNote,
         ROLES: { viewer: 'Viewer', editor: 'Editor', uploader: 'Uploader', admin: 'Admin' },
     };
