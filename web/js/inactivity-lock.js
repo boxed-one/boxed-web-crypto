@@ -363,6 +363,10 @@ class InactivityLock {
             if (window.BoxedPhotos && typeof window.BoxedPhotos.forget === 'function') {
                 window.BoxedPhotos.forget();
             }
+            // And the Documents list
+            if (window.BoxedDocsPage && typeof window.BoxedDocsPage.forget === 'function') {
+                window.BoxedDocsPage.forget();
+            }
             // An open preview closes, and streamed previews forget their keys and decrypted pieces
             if (typeof window.bxClosePreviews === 'function') {
                 window.bxClosePreviews();
