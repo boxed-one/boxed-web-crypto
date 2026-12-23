@@ -2,6 +2,11 @@
 
 Security-relevant changes to the code in this repository, newest first. Each release has a tag like `web-YYYY.MM.DD` and a signed manifest on its GitHub release. Changes that don't touch security (layout, wording, colours) aren't listed. Dates are written YYYY-MM-DD. Each release links its signed manifest (`manifest.txt` and `manifest.txt.sig` on the GitHub release for its tag). The manifest covers every file, so `sh verify.sh` shows any change.
 
+## web-2026.12.23.4 (2026-12-23)
+
+- The website has a new panel for a file or folder's download link, its settings and the people it's shared with. It calls the same code as before to make links and shares: no file in this repository changed, and neither did the encryption.
+- Looking at who can get an item no longer makes a share with nobody in it. The share and its key are made when you invite someone.
+
 ## web-2026.12.23.3 (2026-12-23)
 
 - `web/js/folder-links.js`: the owner can take single items out of a folder's download link. Their sealed names and keys are deleted from the server, and visitors lose them at once. Adding files automatically never brings back an item the owner removed or left out.
