@@ -48,13 +48,14 @@
             return;
         }
         (kind === 'sheet' ? renderSheet(bytes) : renderDoc(bytes)).catch((error) => {
-            fail(kind === 'sheet' ? "This spreadsheet couldn't be opened here." : "This document couldn't be opened here.");
+            fail(error && error.richMessage ? error.richMessage : kind === 'sheet' ? "This spreadsheet couldn't be opened here." : "This document couldn't be opened here.");
         });
     });
 
     // MARK: Word
     async function renderDoc(bytes) {
         if (!window.docx || !window.JSZip) throw new Error('missing library');
+        await window.bxCheckZip(await window.JSZip.loadAsync(bytes));
         const host = document.getElementById('doc');
         const styles = document.createElement('div');
         document.head.appendChild(styles);
@@ -103,7 +104,9 @@
     };
 
     async function renderSheet(bytes) {
-        if (!window.XLSX) throw new Error('missing library');
+        if (!window.XLSX || !window.JSZip) throw new Error('missing library');
+        const head = new Uint8Array(bytes, 0, Math.min(2, bytes.byteLength));
+        if (head[0] === 0x50 && head[1] === 0x4b) await window.bxCheckZip(await window.JSZip.loadAsync(bytes)); // older .xls and .csv aren't ZIPs
         const book = window.XLSX.read(new Uint8Array(bytes), {
             type: 'array',
             sheetRows: MAX_ROWS + 1,   // never parses more rows than are shown

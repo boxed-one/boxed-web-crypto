@@ -11,9 +11,9 @@
      * never the typed text; values holds the extra fields as typed; busy(text) changes the button's waiting words.
      * It returns the server's answer: needs_code shows the code box, success false shows the message (and selects the
      * extra field named by answer.field, if any) and keeps the dialog open to try again, success true closes it. A throw closes it and rejects. Resolves to the answer, or null
-     * if cancelled.
+     * if cancelled. askCode: words for the code box, shown from the start (the server already asked for a code).
      */
-    function confirmItsYou({ title, intro = '', icon = 'fa-shield-halved', fields = [], askPassword = true, confirmLabel = 'Confirm', busyLabel = 'Checking…', danger = false, run }) {
+    function confirmItsYou({ title, intro = '', icon = 'fa-shield-halved', fields = [], askPassword = true, askCode = '', confirmLabel = 'Confirm', busyLabel = 'Checking…', danger = false, run }) {
         const esc = (s) => bxEscapeHtml(String(s ?? ''));
         return new Promise((resolve, reject) => {
             const overlay = document.createElement('div');
@@ -37,9 +37,9 @@
                         ${extra}
                         ${askPassword ? `<label class="bx-tk-field"><span>Login password</span>
                             <input name="password" type="password" autocomplete="current-password" placeholder="The password you sign in with"></label>` : ''}
-                        <label class="bx-tk-field" data-code hidden><span>Two-factor code</span>
+                        <label class="bx-tk-field" data-code${askCode ? '' : ' hidden'}><span>Two-factor code</span>
                             <input name="code" type="text" inputmode="text" autocomplete="one-time-code" placeholder="123456 or a recovery code" maxlength="64" spellcheck="false">
-                            <small data-code-note></small></label>
+                            <small data-code-note>${esc(askCode)}</small></label>
                         <p class="bx-tk-error" data-error role="alert"></p>
                         <div class="bx-tk-foot">
                             <button type="button" class="bx-tk-btn bx-tk-ghost" data-cancel>Cancel</button>
@@ -112,7 +112,7 @@
                     go.textContent = confirmLabel;
                 }
             });
-            (inputs[0] || form.password || go).focus();
+            (inputs[0] || form.password || (askCode ? form.code : go)).focus();
         });
     }
 

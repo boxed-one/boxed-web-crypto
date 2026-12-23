@@ -16,6 +16,12 @@ const HOLD_MAX_MS = 8 * 60 * 60 * 1000;
 const HOLD_STALL_MIN_MS = 2 * 60 * 1000;
 const HOLD_RECHECK_MS = 10 * 1000;
 
+// Kept in this browser while the server hasn't confirmed a lock yet. A dashboard opened meanwhile starts locked because
+// of it (dashboard_view_v2.php), whatever the server says; the sign-in page removes it (js/signed-out-cleanup.js).
+const LOCK_NOTE = 'boxed-lock-pending';
+const LOCK_ANSWER_MS = 10 * 1000;
+const LOCK_RETRY_MS = 10 * 1000;
+
 class InactivityLock {
     constructor() {
         this.settings = {
@@ -34,14 +40,29 @@ class InactivityLock {
         this.holdChoice = null;
         this.lockDue = false;
         this.recheckTimer = null;
+        this.graceUntil = 0; // a moment after a transfer ends, for the last of it to be saved or the next one to start
         this.holdAsking = null; // the open question, while it's open: { close() }
+        // A lock the server hasn't confirmed, possibly from before this page loaded
+        this.lockPending = window.bxLockPending === true;
+        this.lockRetryTimer = null;
+        // The other open tabs hear of a lock at once and drop their keys too
+        this.channel = null;
+        try {
+            this.channel = new BroadcastChannel('boxed-lock');
+            this.channel.onmessage = (event) => { if (event.data === 'locked') this.lockWithOthers(); };
+        } catch (error) { /* an old browser: each tab finds out from the server */ }
  
         this.init();
     }
 
     async init() {
         await this.loadSettings();
-        await this.checkLockStatus();
+        if (this.lockPending) {
+            this.showLockScreen();
+            this.confirmLock();
+        } else {
+            await this.checkLockStatus();
+        }
         this.startWatching();
     }
 
@@ -50,6 +71,7 @@ class InactivityLock {
             this.startTimer();
             if (!this.watchingActivity) {
                 this.watchingActivity = true;
+                this.lastActivity = Date.now();
                 this.setupActivityListeners();
             }
             this.startHeartbeatLoop();
@@ -79,6 +101,7 @@ class InactivityLock {
     }
 
     resetTimer() {
+        if (this.lockIfOverdue()) return;
         this.lastActivity = Date.now();
         this.lockDue = false;
         clearTimeout(this.recheckTimer);
@@ -86,6 +109,17 @@ class InactivityLock {
             this.startTimer();
         }
         this.renderHoldBar();
+    }
+
+    // Timers may not count the time a computer sleeps, so the clock is compared too: past the lock time the page locks,
+    // unless a transfer still puts that off. True if it locked just now.
+    lockIfOverdue() {
+        if (this.isLocked || !this.watchingActivity || !this.settings.auto_lock_enabled) return false;
+        const now = Date.now();
+        if (now - this.lastActivity < this.settings.auto_lock_timeout * 1000) return false;
+        if (now < this.graceUntil || this.holdActive()) return false;
+        this.lockSession();
+        return true;
     }
 
     // The lock time has passed with no one using the page. A transfer the person chose to keep unlocked for puts
@@ -131,6 +165,8 @@ class InactivityLock {
      * using the page; a small one puts the lock off while it moves, and a big one asks first (once per page).
      */
     holdForTransfer({ kind, bytes } = {}) {
+        // Checked first here and in progress(): data moving again after a sleep doesn't bring back a hold that ran out
+        this.lockIfOverdue();
         const now = Date.now();
         const t = { kind: kind === 'download' ? 'download' : 'upload', bytes: Number(bytes) || 0, started: now, lastProgress: now };
         t.large = t.bytes >= HOLD_ASK_BYTES;
@@ -146,9 +182,11 @@ class InactivityLock {
         }
         this.renderHoldBar();
         return {
-            progress: () => { t.lastProgress = Date.now(); },
+            progress: () => { if (!this.lockIfOverdue()) t.lastProgress = Date.now(); },
             end: () => {
+                const held = this.holdActive();
                 if (!this.transfers.delete(t)) return;
+                if (held) this.graceUntil = Date.now() + HOLD_RECHECK_MS;
                 // Nothing big left to ask about: the question goes, and the next big transfer asks again
                 if (this.holdAsking && ![...this.transfers].some((other) => other.large)) this.holdAsking.close();
                 this.renderHoldBar();
@@ -357,6 +395,16 @@ class InactivityLock {
         activityEvents.forEach(event => {
             window.addEventListener(event, () => this.resetTimer(), { passive: true });
         });
+        // Waking up or coming back to the page isn't activity, only a moment to check. Not every browser says when the
+        // computer wakes, so the clock is also compared every second.
+        ['pageshow', 'focus'].forEach(event => window.addEventListener(event, () => this.lockIfOverdue()));
+        document.addEventListener('visibilitychange', () => this.lockIfOverdue());
+        setInterval(() => this.lockIfOverdue(), 1000);
+        // While locked, these keys don't reach what's hidden behind the lock screen: Escape would close the comments
+        // and lose one being typed, and an open dialog would keep Tab for itself
+        window.addEventListener('keydown', (event) => {
+            if (this.isLocked && (event.key === 'Escape' || event.key === 'Tab')) event.stopPropagation();
+        }, true);
     }
 
     startHeartbeatLoop() {
@@ -382,11 +430,14 @@ class InactivityLock {
     async sendHeartbeat() {
         try {
             this.lastHeartbeat = Date.now();
-            await csrfFetch('includes/inactivity_handler.php?action=heartbeat', {
+            const response = await csrfFetch('includes/inactivity_handler.php?action=heartbeat', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({})
             });
+            const data = await response.json();
+            // The server locked the session (too long since the last heartbeat), so the page locks too
+            if (data && data.locked) this.lockSession();
         } catch (error) {
             console.error('Error sending inactivity heartbeat:', error);
         }
@@ -405,39 +456,103 @@ class InactivityLock {
         }
     }
 
+    // Another tab locked, and tells the server: the same here, without asking again
+    lockWithOthers() {
+        if (this.isLocked) return;
+        this.clearCryptoKeys();
+        this.clearPageForLock();
+        this.showLockScreen();
+    }
+
     async lockSession() {
         if (this.isLocked) return;
 
+        // Noted before asking, so the next page starts locked even if the server never hears of it
+        this.setLockPending(true);
+        if (this.channel) this.channel.postMessage('locked');
+
         // Clear all client-side cryptographic key material on explicit lock.
         this.clearCryptoKeys();
- 
-        try {
-            await csrfFetch('includes/inactivity_handler.php?action=lock_session', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({})
-            });
-        } catch (error) {
-            console.error('Error locking session:', error);
+
+        // Out of sight before the server is asked: just after waking up, the network can take a while. The lock screen
+        // also unlocks with the encryption password, with or without a PIN (a PIN is set in Settings).
+        this.clearPageForLock();
+        this.showLockScreen();
+        await this.confirmLock();
+    }
+
+    // Asks the server to lock until it says it has, or the person unlocks. Only then does the page reload: before that
+    // a reload could come back unlocked, so the page stays, covered.
+    async confirmLock() {
+        clearTimeout(this.lockRetryTimer);
+        if (!this.lockPending) return;
+        const confirmed = await this.askServerToLock();
+        if (!this.isLocked) {
+            // Unlocked while this was on its way: the server may have locked after that
+            if (confirmed) this.checkLockStatus();
+            return;
         }
- 
-        // With or without a PIN: the lock screen also unlocks with the encryption password (a PIN is set in Settings)
-        if (window.BoxedBulkDownload && window.BoxedBulkDownload.isBusy()) {
-            // A folder download is paused, waiting to carry on after unlocking, so the page stays. Everything it
-            // showed goes instead, as a reload would have done, and comes back after unlocking.
-            this.clearPageForLock();
-            this.showLockScreen();
-        } else {
-            // Normal auto-lock: backend has marked the session as locked.
-            // Reload the page so everything is in a clean state and
-            // checkLockStatus() will render the lock screen on top.
-            location.reload();
+        if (!confirmed) {
+            this.lockRetryTimer = setTimeout(() => this.confirmLock(), LOCK_RETRY_MS);
+            return;
+        }
+        this.setLockPending(false);
+        // A page that opened locked has nothing to drop. A folder download is paused, waiting to carry on after
+        // unlocking, so that page stays: everything it showed is gone or hidden, and comes back after unlocking.
+        if (window.bxStartLocked || (window.BoxedBulkDownload && window.BoxedBulkDownload.isBusy())) return;
+        // Reload the page so everything is in a clean state; init() shows the lock screen on top. The browser may ask
+        // first if something isn't saved; if the person stays, this lock screen stays too.
+        location.reload();
+    }
+
+    // True only when the server answered, in time, that the session is locked
+    async askServerToLock() {
+        const controller = new AbortController();
+        let timer;
+        const tooLate = new Promise((resolve) => {
+            timer = setTimeout(() => { controller.abort(); resolve(false); }, LOCK_ANSWER_MS);
+        });
+        const ask = async () => {
+            try {
+                const response = await csrfFetch('includes/inactivity_handler.php?action=lock_session', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({}),
+                    signal: controller.signal
+                });
+                return response.ok && (await response.json()).success === true;
+            } catch (error) {
+                console.error('Error locking session:', error);
+                return false;
+            }
+        };
+        const confirmed = await Promise.race([ask(), tooLate]);
+        clearTimeout(timer);
+        return confirmed;
+    }
+
+    // Kept on this page and as a note for the next one
+    setLockPending(pending) {
+        this.lockPending = pending;
+        try {
+            if (pending) localStorage.setItem(LOCK_NOTE, '1');
+            else localStorage.removeItem(LOCK_NOTE);
+        } catch (error) {
+            // This browser doesn't allow storage: only this page knows
         }
     }
 
-    // What a reload would have cleared: the page, the sidebar's lists, search results and any open preview
+    // What a reload would have cleared: the page, the sidebar's lists, search results and any open preview.
+    // Everything else on the page (an open document, the text editor, comments, dialogs) is hidden, not removed, until
+    // unlocking (unlockSession), so nothing typed there is lost. It keeps its size, so documents don't lay out again.
     clearPageForLock() {
         try {
+            if (!document.getElementById('bx-lock-cover')) {
+                const cover = document.createElement('style');
+                cover.id = 'bx-lock-cover';
+                cover.textContent = 'body > :not(#lock-screen-overlay), body > :not(#lock-screen-overlay) * { visibility: hidden !important; }';
+                document.head.appendChild(cover);
+            }
             ['content-area', 'favorites-list', 'mobile-favorites-list', 'recent-uploads-list', 'mobile-recent-uploads-list', 'search-results-content']
                 .forEach((id) => {
                     const node = document.getElementById(id);
@@ -687,11 +802,15 @@ class InactivityLock {
     // The page carries on instead of reloading: a reload would lock it again, and lose the keys just opened.
     unlockSession() {
         this.isLocked = false;
+        this.lastActivity = Date.now();
+        this.setLockPending(false);
+        clearTimeout(this.lockRetryTimer);
         window.securityMonitor.stopMonitoring();
         const overlay = document.getElementById('lock-screen-overlay');
         if (overlay) {
             overlay.remove();
         }
+        document.getElementById('bx-lock-cover')?.remove();
         const release = window.bxUnlocked;
         window.bxUnlocked = null;
         window.bxStartLocked = false;
@@ -894,19 +1013,10 @@ class InactivityLock {
             }
 
             if (result.success) {
-                // An account with one password: the same password opens the files, so they don't ask again.
-                // With a separate login password this fails quietly, and the files ask for the encryption password.
+                // The login password never opens the files: without a key here, they ask for the encryption password
                 let hasKey = false;
                 try { hasKey = !!window.BoxedKeys.getCurrentUserPrivateKeyOrThrow(); } catch (error) { hasKey = false; }
-                if (!hasKey && window.navigationManager && window.BoxedKeys && window.BoxedKeys.isSupported) {
-                    try {
-                        await window.navigationManager.loadKeysWithPassword(password);
-                    } catch (error) {
-                        console.info('Unlocked; the files will ask for the encryption password.');
-                    }
-                } else if (hasKey && window.navigationManager && typeof window.navigationManager.setVaultLocked === 'function') {
-                    window.navigationManager.setVaultLocked(false);
-                }
+                if (hasKey && window.navigationManager && typeof window.navigationManager.setVaultLocked === 'function') window.navigationManager.setVaultLocked(false);
                 passwordInput.value = '';
                 this.unlockSession();
                 return;

@@ -13,7 +13,8 @@
 
     let mineCache = null;          // the last ?action=mine answer
     const keyCache = new Map();    // "share:version" -> Promise<{ nameKey, wrapKey, raw }>
-    let contactsCache = null;      // { [userId]: { email, fp, verified } }
+    let contactsCache = null;      // { [userId]: { email, fp, verified }, __emails: { [address]: { [fp]: verified } } }
+    const SHARE_OWNER = Symbol('share owner'); // marks what ownerOf checks; a symbol, so no server answer can carry it
 
     const b64 = (bytes) => { let s = ''; new Uint8Array(bytes).forEach((b) => { s += String.fromCharCode(b); }); return btoa(s); };
     const unb64 = (text) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
@@ -239,7 +240,7 @@
         }
         const people = await peopleOf(share.id);
         if (!people.owner || Number(people.owner.user_id) !== Number(share.owner_id)) throw untrusted("the owner given isn't this share's owner");
-        const owner = { ...people.owner, id: people.owner.user_id };
+        const owner = { ...people.owner, id: people.owner.user_id, [SHARE_OWNER]: true };
         if (!owner.signing_key) throw untrusted('the owner has no signing key');
         await checkKey(owner);
         const fp = await fingerprint(owner);
@@ -608,8 +609,18 @@
         return mineCache.owned.find((s) => s.id === id) || mineCache.joined.find((s) => s.id === id) || null;
     }
 
+    /** A share key older than one already seen could be one someone who left still holds. Remembers a newer one. */
+    async function checkKeyVersion(share) {
+        const memory = await shareMemory(share.id);
+        if (share.key_version < memory.kv) throw untrusted('the share key is older than one already seen');
+        if (share.key_version > memory.kv) await rememberShare(share.id, { kv: share.key_version });
+    }
+
     /** The derived keys for a share version, unwrapping the share key with this account's private key */
-    function keysFor(shareId, version) {
+    async function keysFor(shareId, version) {
+        // Keys already held are checked too: the server may since have gone back to an older one
+        const listed = findShare(shareId);
+        if (listed && keyCache.has(`${shareId}:${version}`)) await checkKeyVersion(listed);
         const cacheKey = `${shareId}:${version}`;
         if (!keyCache.has(cacheKey)) {
             const loading = (async () => {
@@ -629,10 +640,7 @@
                 if (!wrapped && share && share.placed) throw stalePlacement();
                 if (!wrapped) throw new Error('No key for this share');
                 const isOwner = mineCache.owned.includes(share);
-                // A share key older than one already seen could be one someone who left still holds
-                const memory = await shareMemory(share.id);
-                if (share.key_version < memory.kv) throw untrusted('the share key is older than one already seen');
-                if (share.key_version > memory.kv) await rememberShare(share.id, { kv: share.key_version });
+                await checkKeyVersion(share);
                 // Placed in this space: the copy the account sealed to it and signed (share-places.js)
                 if (share.placed) {
                     if (!String(wrapped).startsWith('p1.')) throw untrusted('a placed share has no placed copy of its key');
@@ -857,10 +865,10 @@
     }
 
     /** A file's contents, decrypted here (as js/pages/photos.js opens a photo), for making its thumbnail */
-    async function decryptedForThumb(fileId, type) {
+    async function decryptedForThumb(fileId, type, shared) {
         const data = await (await fetch(`includes/file_upload_handler.php?action=get_file_url&id=${Number(fileId)}&download=false`, { credentials: 'same-origin' })).json();
         if (!data.success || !data.is_encrypted || !window.BoxedChunked || !window.BoxedChunked.isChunked(data.encryption_metadata) || !window.unlockChunkedFileKey) return null;
-        const key = await window.unlockChunkedFileKey(data.key_grant, Number(fileId), data.key_grant_mac);
+        const key = await window.unlockChunkedFileKey(data.key_grant, Number(fileId), data.key_grant_mac, undefined, undefined, shared);
         if (!key) return null;
         return window.BoxedChunked.decryptToBlob({ getUrl: window.chunkedUrlProvider(Number(fileId), data.url), key, metadata: data.encryption_metadata, type });
     }
@@ -882,7 +890,9 @@
                 const type = f.type || (window.BoxedNames && window.BoxedNames.typeForName ? window.BoxedNames.typeForName(f.name || '') : '');
                 if (!isThumbType(type) || Number(f.size) > THUMB_MAKE_MAX) continue;
                 let blob = null;
-                try { blob = await decryptedForThumb(f.id, type); } catch (e) { blob = null; }
+                // In a share this account joined the files are someone else's; in its own share they're its own
+                const joined = !!mineCache && mineCache.joined.some((s) => s.id === Number(shareId));
+                try { blob = await decryptedForThumb(f.id, type, joined); } catch (e) { blob = null; }
                 if (blob && await saveThumbOf(shareId, f.id, blob)) {
                     made++;
                     if (onEach) onEach(f.id);
@@ -1045,6 +1055,7 @@
                 if (f.needs_name) {
                     if (!nameOk(f.encrypted_name)) { if (!item.k) continue; files.push(item); continue; }
                     const opened = await openOrPlain(f.encrypted_name);
+                    if (opened.kind && opened.kind !== 'f') throw untrusted("a folder's name was offered for a file");
                     item.name = await window.BoxedNames.seal(nameKey, keyId, 'f', opened.name, opened.type || undefined);
                 }
                 files.push(item);
@@ -1053,6 +1064,7 @@
             for (const d of todo.folders) {
                 if (!nameOk(d.encrypted_name)) continue;
                 const opened = await openOrPlain(d.encrypted_name);
+                if (opened.kind && opened.kind !== 'd') throw untrusted("a file's name was offered for a folder");
                 folders.push({ id: d.id, name: await window.BoxedNames.seal(nameKey, keyId, 'd', opened.name) });
             }
             // Custom role names, opened with the previous key and sealed with this one, like folder names
@@ -1237,16 +1249,56 @@
 
     // The remembered keys carry a counter, and this browser remembers the highest it has seen, so a server can't hand
     // back an empty or older list to make everyone first-seen again
-    async function contactsSlot() { return `boxedContactsVersion-${(await myKeys()).id}`; }
+    // Kept under the account's own signing key, which this browser works out itself. The account's number is only the
+    // server's word: another one would point at an empty place, as if nothing had ever been remembered.
+    async function contactsSlots() {
+        const me = await myKeys();
+        const print = b64(await crypto.subtle.digest('SHA-256', encoder.encode(`boxed-contacts-slot-v1|${me.signing_key}`)));
+        return [`boxedContactsVersion-${print}`, `boxedContactsVersion-${me.id}`]; // the second is where it was kept before
+    }
+
+    const addressOf = (email) => String(email || '').trim().toLowerCase();
+
+    /**
+     * The address a person's key is remembered at, besides their id. No account's address has anything but printable
+     * ASCII, so one that does (an invisible character, a lookalike letter) is refused.
+     */
+    function addressFor(person) {
+        const address = addressOf(person.email);
+        if (!/^[\x20-\x7e]+$/.test(address)) throw untrusted('an email address no account can have');
+        return address;
+    }
+
+    /**
+     * Fills in __emails, the keys remembered at each address, from people remembered before it was kept. Someone not
+     * verified who is also remembered as a share's owner is left out, for good: that address may be a space's account's.
+     */
+    function withAddresses(list) {
+        const kept = list.__emails || {};
+        const emails = Object.assign(Object.create(null), kept);
+        const owners = new Set(Object.values(list.__shares || {}).map((s) => `${s.owner}:${s.ownerFp}`));
+        for (const [id, entry] of Object.entries(list)) {
+            const address = id.startsWith('__') ? '' : addressOf(entry.email);
+            if (!address || Object.hasOwn(kept, address)) continue;
+            if (!entry.verified && owners.has(`${id}:${entry.fp}`)) { entry.email = ''; continue; }
+            const keys = emails[address] || {};
+            emails[address] = { ...keys, [entry.fp]: !!(entry.verified || keys[entry.fp]) };
+        }
+        list.__emails = emails;
+        return list;
+    }
 
     async function loadContacts() {
         if (contactsCache) return contactsCache;
         const { sealed_list: sealed } = await api('contacts');
+        // Outside the try: if asking for the account's keys fails, this stops, instead of counting as nothing remembered
+        let slots = [];
+        try { slots = await contactsSlots(); } catch (e) { if (!e.noSigning) throw e; }
         let seen = 0;
-        try { seen = Number(localStorage.getItem(await contactsSlot()) || 0); } catch (e) { if (e.untrusted || e.needsKey) throw e; }
+        try { seen = Math.max(0, ...slots.map((slot) => Number(localStorage.getItem(slot)) || 0)); } catch (e) { /* no storage */ }
         if (!sealed) {
             if (seen > 0) throw untrusted('the remembered keys are missing');
-            contactsCache = {};
+            contactsCache = withAddresses({});
             return contactsCache;
         }
         const stored = unb64(sealed.slice(3));
@@ -1255,7 +1307,7 @@
             await contactsKey(), stored.subarray(IV_BYTES));
         const loaded = JSON.parse(new TextDecoder().decode(plain)) || {};
         if ((loaded.__v || 0) < seen) throw untrusted('the remembered keys are older than ones already seen');
-        contactsCache = loaded;
+        contactsCache = withAddresses(loaded);
         return contactsCache;
     }
 
@@ -1272,11 +1324,13 @@
         const out = new Uint8Array(IV_BYTES + cipher.length);
         out.set(iv); out.set(cipher, IV_BYTES);
         await api('save_contacts', { sealed_list: `c1.${b64(out)}` });
-        try { localStorage.setItem(await contactsSlot(), String(contactsCache.__v)); } catch (e) { /* no storage */ }
+        try { localStorage.setItem((await contactsSlots())[0], String(contactsCache.__v)); } catch (e) { /* no storage */ }
     }
 
     /**
-     * Checks a person's public key against the one remembered for them. A first sight is remembered as not verified.
+     * Checks a person's public key against the one remembered for them, by their id and by their address (the server says
+     * which id an address has). A first sight of either is remembered as not verified. A share's owner is checked by id
+     * alone: a space's share shows its account's address with the space's keys.
      * Returns { known, verified }. Throws KeyChanged if it differs: sharing stops until codes are compared again.
      */
     async function checkKey(person) {
@@ -1284,21 +1338,28 @@
         const fp = await fingerprint(person);
         if (!fp) throw new Error(`${person.email || 'This person'} needs to open Boxed in an up-to-date browser before you can share with them.`);
         const known = contacts[person.id || person.user_id];
-        if (known && known.fp !== fp) {
+        const address = person[SHARE_OWNER] ? null : addressFor(person);
+        const there = (address && contacts.__emails[address]) || {};
+        // Another key is remembered at this address: only a verified key passes one that's verified
+        const swapped = !there[fp] && Object.keys(there).some((other) => there[other] || !(fp in there));
+        if (swapped || (known && known.fp !== fp)) {
             throw Object.assign(new Error(`${person.email}'s security key has changed. Compare safety codes with them before sharing again.`), { keyChanged: true, person });
         }
-        if (!known) {
-            contacts[person.id || person.user_id] = { email: person.email, fp, verified: false };
-            await saveContacts();
-            return { known: false, verified: false };
-        }
-        return { known: true, verified: !!known.verified };
+        const firstThere = !!address && !(fp in there);
+        if (firstThere) contacts.__emails[address] = { [fp]: false };
+        if (!known) contacts[person.id || person.user_id] = { email: address ? person.email : '', fp, verified: false };
+        if (!known || firstThere) await saveContacts();
+        return { known: !!known, verified: !!(known && known.verified) };
     }
 
     /** After comparing codes in person or by phone: remembers this key as verified (and accepts a changed key) */
     async function markVerified(person) {
         const contacts = await loadContacts();
-        contacts[person.id || person.user_id] = { email: person.email, fp: await fingerprint(person), verified: true };
+        const address = addressFor(person);
+        const fp = await fingerprint(person);
+        contacts[person.id || person.user_id] = { email: person.email, fp, verified: true };
+        // A share's owner may be a space, whose address is its account's: the account's own key stays remembered beside it
+        contacts.__emails[address] = { ...(person[SHARE_OWNER] ? contacts.__emails[address] : null), [fp]: true };
         await saveContacts();
     }
 
@@ -1314,6 +1375,7 @@
 
     async function invite(shareId, email, role = 'viewer', rootName = '') {
         const { user } = await api('lookup', { email });
+        if (!Number.isInteger(user.id) || addressOf(user.email) !== addressOf(email)) throw untrusted("the account found isn't the one at the address typed");
         await checkKey(user);
         await mine(true);
         const share = findShare(shareId);
@@ -1450,8 +1512,15 @@
         const found = people.members.find((m) => m.user_id === Number(userId));
         if (!found) throw new Error('Please refresh the page and try again.');
         const person = { ...found, id: found.user_id };
-        await checkKey(person);
         const fp = await fingerprint(person);
+        // The signed list says which keys are theirs. Any others need safety codes compared first, and aren't
+        // remembered here: checkKey alone would take whatever keys the server gives for someone not seen before
+        const entry = (await verifiedList(share)).m.find((e) => e[0] === person.id);
+        if (!entry) throw new Error('Please refresh the page and try again.');
+        if (fp && entry[2] !== fp && (await verifiedState(person)) !== 'verified') {
+            throw Object.assign(new Error(`${person.email}'s security key isn't the one on the signed member list. Compare safety codes with them before changing their role.`), { keyChanged: true, person });
+        }
+        await checkKey(person);
         // What they added counts only while the list gives them the role they added it in
         await vouchBeforeChange(share);
         if (role === 'uploader') {
@@ -1542,6 +1611,9 @@
                 for (const m of people.members) {
                     if (m.role === 'uploader') continue; // Uploaders hold no share key
                     const entry = listed.get(m.user_id);
+                    // Joined by an invite link and not confirmed yet, or never will be (their proof is wrong): they go
+                    // without the new key until confirmJoiners puts them on the list, and don't hold up the change
+                    if (!entry && m.joined_link_id && m.status === 'accepted') continue;
                     if (!entry || entry[1] !== m.role || entry[2] !== (await fingerprint(m))) throw untrusted("someone in this share isn't on the owner's signed list");
                     members.push({ user_id: m.user_id, k: await makeLetter(share, share.key_version + 1, m, m.role, raw, derived.commit, list.v) });
                 }
@@ -2014,6 +2086,9 @@
             const kp = await api('key_pair', null, `&share=${share.id}`);
             if (!current || !kp.pair) throw new Error("This shared folder isn't ready for uploads yet. Try again later.");
             if (!(await pairSignatureOk(current, kp.pair))) throw untrusted("the share's public key isn't signed");
+            // An older pair is signed too, but someone who has left can open what's sealed to it
+            if (kp.pair.key_version !== current.key_version) throw untrusted("the share's public key is older than the share's key");
+            await checkKeyVersion(current);
             return { ...kp.pair, publicKey: await importPublic(kp.pair.public_key) };
         };
         let pair = await verifiedPair();

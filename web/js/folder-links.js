@@ -15,7 +15,7 @@
   const BATCH = 200;
   const MAX_FILES = 5000;
   const MAX_FOLDERS = 1000;
-  const OWNER_LABEL = 'boxed-folder-link-owner-v1|';
+  const OWNER_LABEL = 'boxed-folder-link-owner-v2|';
   const K = () => window.BoxedFolderLinkKeys;
 
   const tooMany = (counts) => counts.files > MAX_FILES
@@ -57,20 +57,23 @@
     return key;
   }
 
-  async function sealForOwner(folderId, raw) {
+  // Bound to the link and its folder, so the server can't hand back the key of another link, or of a removed one
+  const ownerAad = (linkId, folderId) => new TextEncoder().encode(`${OWNER_LABEL}${Number(linkId)}|${Number(folderId)}`);
+
+  async function sealForOwner(linkId, folderId, raw) {
     const iv = crypto.getRandomValues(new Uint8Array(12));
-    const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: new TextEncoder().encode(OWNER_LABEL + Number(folderId)) }, await ownerAes(), raw));
+    const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: ownerAad(linkId, folderId) }, await ownerAes(), raw));
     const out = new Uint8Array(12 + ct.length);
     out.set(iv);
     out.set(ct, 12);
     return K().toB64(out);
   }
 
-  async function openForOwner(folderId, sealed) {
+  async function openForOwner(linkId, folderId, sealed) {
     try {
       const all = K().fromB64(sealed);
       const raw = new Uint8Array(await crypto.subtle.decrypt(
-        { name: 'AES-GCM', iv: all.subarray(0, 12), additionalData: new TextEncoder().encode(OWNER_LABEL + Number(folderId)) }, await ownerAes(), all.subarray(12)));
+        { name: 'AES-GCM', iv: all.subarray(0, 12), additionalData: ownerAad(linkId, folderId) }, await ownerAes(), all.subarray(12)));
       if (raw.length !== 32) throw new Error('bad');
       return raw;
     } catch (e) {
@@ -138,14 +141,17 @@
     }
   }
 
-  /** Seals and sends the given rows in batches of 200, then finishes the link. onProgress({done, total}) per batch. */
-  async function send(linkId, kLink, rows, held, onProgress) {
+  /**
+   * Seals and sends the given rows in batches of 200, then finishes the link. onProgress({done, total}) per batch.
+   * automatic: the owner wasn't asked, so the server refuses anything someone else is behind.
+   */
+  async function send(linkId, kLink, rows, held, onProgress, automatic = false) {
     const total = held + rows.length;
     let done = held;
     for (let i = 0; i < rows.length; i += BATCH) {
       const batch = [];
       for (const r of rows.slice(i, i + BATCH)) batch.push(await sealOne(kLink, linkId, r.kind, r.row));
-      await call('items', { link_id: linkId, items: batch });
+      await call('items', { link_id: linkId, items: batch, automatic });
       done += batch.length;
       if (onProgress) onProgress({ done, total });
     }
@@ -167,8 +173,9 @@
     const chosen = await choose(data);
     const { raw, key } = await K().makeLinkKey();
     try {
-      const made = await call('create', { ...(options || {}), folder_id: Number(folderId), owner_key: await sealForOwner(folderId, raw) });
+      const made = await call('create', { ...(options || {}), folder_id: Number(folderId) });
       const linkId = Number(made.link_id);
+      await call('bind', { link_id: linkId, owner_key: await sealForOwner(linkId, folderId, raw) });
       const count = await send(linkId, key, rowsOf(chosen), 0, onProgress);
       await call('finish', { link_id: linkId, count });
       return { linkId, url: linkUrl(made.token, raw), leftOut: chosen.leftOut };
@@ -180,7 +187,7 @@
   /** The link key from the owner's copy, and the folder as it is now */
   async function linkKeyFor(linkId) {
     const data = await tree(`link_id=${Number(linkId)}`);
-    const raw = await openForOwner(data.folder_id, data.owner_key);
+    const raw = await openForOwner(linkId, data.folder_id, data.owner_key);
     return { data, raw, key: await K().importLinkKey(raw) };
   }
 
@@ -209,8 +216,12 @@
       const wanted = new Set(ids.map(String));
       const chosen = await choose(data);
       let rows = rowsOf(chosen).filter((r) => wanted.has(r.id));
-      if (options && options.automatic) rows = automaticRows(data, rows);
-      for (let i = 0; i < rows.length; i += BATCH) await send(Number(linkId), key, rows.slice(i, i + BATCH), 0, null);
+      const automatic = !!(options && options.automatic);
+      if (automatic) {
+        for (const r of rows) if (r.row.link_item && !(await sameName(linkId, key, r))) r.row.others = true;
+        rows = automaticRows(data, rows);
+      }
+      for (let i = 0; i < rows.length; i += BATCH) await send(Number(linkId), key, rows.slice(i, i + BATCH), 0, null, automatic);
       if (onProgress) onProgress({ done: rows.length, total: rows.length });
       return { added: rows.map((r) => r.id), leftOut: chosen.leftOut };
     } finally {
@@ -219,8 +230,17 @@
   }
 
   /**
-   * What adding automatically may add: never someone else's file (a member's, a request link's), which waits for
-   * Review, and nothing inside a folder that was left out or that isn't in the link.
+   * link_item is there when a member sent the item's current name: a rename, or the same name sealed again after a key
+   * change. The server can't tell which, so the name is compared with the one the link holds.
+   */
+  async function sameName(linkId, key, r) {
+    const held = await K().openItem(key, Number(linkId), r.id, r.row.link_item).catch(() => null);
+    return !!held && held.name === r.row.name;
+  }
+
+  /**
+   * What adding automatically may add: never what someone else added, changed, renamed or moved (a member, a request
+   * link), which waits for Review, and nothing inside a folder that was left out or that isn't in the link.
    */
   function automaticRows(data, rows) {
     const left = new Set(data.left_out || []);
@@ -229,7 +249,7 @@
     const adding = new Set(rows.map((r) => r.id));
     const parentOf = (r) => (r.kind === 'folder' ? r.row.parent_id : r.row.folder_id);
     const ok = (r, depth = 0) => {
-      if (r.kind === 'file' && r.row.others) return false;
+      if (r.row.others) return false;
       const parent = `d${parentOf(r)}`;
       if (inLink.has(parent)) return true;
       const up = adding.has(parent) && rows.find((x) => x.id === parent);
@@ -307,7 +327,8 @@
 
   /**
    * After this browser uploads into a folder: for each link over it, adds automatically or asks
-   * ask({text, actions: ['add', 'not_now']}) → 'add' | 'not_now'. Only files the owner added are offered.
+   * ask({text, actions: ['add', 'not_now']}) → 'add' | 'not_now'. Only files the owner added are offered,
+   * with new folders whoever made them, or a file in one would be in the link where visitors can't see it.
    */
   async function afterUpload(folderId, ask, seen) {
     for (const l of await covering(folderId)) {
@@ -315,7 +336,7 @@
       if (l.mode === 'auto') { await catchUpLink(l.link_id); continue; }
       if (l.mode !== 'ask') continue;
       const r = await review(l.link_id);
-      const ids = [...r.new, ...r.changed].filter((i) => !i.others).map((i) => i.id);
+      const ids = [...r.new, ...r.changed].filter((i) => i.kind === 'folder' || !i.others).map((i) => i.id);
       if (!ids.length) continue;
       const n = r.counts.new + r.counts.changed;
       const answer = await (ask || askBar)({

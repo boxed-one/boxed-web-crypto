@@ -24,6 +24,17 @@
         return !!metadata && Number(metadata.version) === VERSION && metadata.model === MODEL;
     }
 
+    function integrityError() {
+        return Object.assign(new Error('This file failed its integrity check. It may be damaged or may have been tampered with.'), { isIntegrity: true });
+    }
+
+    // The details come from the server and are only proven by the pieces they're sealed into. With no pieces nothing
+    // would be, so numbers that don't add up stop here.
+    function checkMetadata(metadata) {
+        const { chunkSize, chunkCount, originalSize } = metadata || {};
+        if (!Number.isSafeInteger(chunkSize) || chunkSize < 1 || !Number.isSafeInteger(originalSize) || originalSize < 0 || chunkCount !== Math.max(1, Math.ceil(originalSize / chunkSize))) throw integrityError();
+    }
+
     function chunkCountFor(size) {
         return Math.max(1, Math.ceil(size / CHUNK_SIZE));
     }
@@ -148,14 +159,13 @@
         try {
             return await decryptChunk(key, metadata, index, stored);
         } catch (error) {
-            const integrity = new Error('This file failed its integrity check. It may be damaged or may have been tampered with.');
-            integrity.isIntegrity = true;
-            throw integrity;
+            throw integrityError();
         }
     }
 
     // One decrypted chunk, for previewing text
     async function fetchDecryptedChunk(getUrl, key, metadata, index, signal) {
+        checkMetadata(metadata);
         return decryptChecked(key, metadata, index, await fetchStoredChunk(getUrl, metadata, index, signal, () => {}));
     }
 
@@ -164,6 +174,7 @@
      * getUrl returns a fresh signed URL for every request, since those expire within seconds.
      */
     async function decryptStream({ getUrl, key, metadata, onChunk, onProgress, signal }) {
+        checkMetadata(metadata);
         const count = metadata.chunkCount;
         const controller = new AbortController();
         const received = new Array(count).fill(0);

@@ -2,6 +2,19 @@
 
 Security-relevant changes to the code in this repository, newest first. Each release has a tag like `web-YYYY.MM.DD` and a signed manifest on its GitHub release. Changes that don't touch security (layout, wording, colours) aren't listed. Dates are written YYYY-MM-DD. Each release links its signed manifest (`manifest.txt` and `manifest.txt.sig` on the GitHub release for its tag). The manifest covers every file, so `sh verify.sh` shows any change.
 
+## web-2026.12.23.1 (2026-12-23)
+
+- Locking Boxed in one tab now locks every open tab of that browser at once.
+- Setting up a new account asks for your encryption password when a step needs it. Before, the recovery key and two-factor steps could be refused during setup.
+- Key derivation is Argon2id only: the older PBKDF2 code for accounts made before it is removed, as no account uses it any more. Settings below the minimum are refused.
+- Sharing: more of what the server sends is checked in your browser before new keys are made. The keys of people you share with are remembered by email address as well as by account, so a different key offered for the same address is refused until you check it. An older share key than one already seen is refused too.
+- Folder links: the link's own copy of its key is tied to the link and its folder, so it can't be moved to another one.
+- Names are never sent unsealed: saving a name stops if the name key isn't ready.
+- Opening a file checks that its size and number of parts match what was sealed with it.
+- Office files, books and archives that unpack to far more than their size are refused in the preview.
+- Signing out also clears this browser's notes about your spaces and a waiting "Save to Boxed".
+- Not security-relevant, also in this release: the docs pages. The manifest has new hashes for those files.
+
 ## web-2026.12.22.3 (2026-12-22)
 
 - Not security-relevant: shorter file and folder menus in My Files, a Manage request entry for folders with an active request link, and the docs pages. The manifest has new hashes for those files.

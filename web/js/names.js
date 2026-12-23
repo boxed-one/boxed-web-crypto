@@ -45,6 +45,10 @@
         return `${VERSION}.${kind}.${keyId}.${toBase64(out)}`;
     }
 
+    // Characters that change the order text is shown in: "invoice\u202Efdp.exe" would read as "invoiceexe.pdf". A name
+    // can come from anyone with a link, so they're taken out as it's opened, before it's shown, saved or sealed again.
+    const cleanName = (name) => name.replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '') || 'Unnamed';
+
     async function open(key, sealed) {
         const [version, kind, keyId, body] = String(sealed).split('.');
         if (version !== VERSION || (kind !== 'f' && kind !== 'd') || !keyId || !body) throw new Error('Not an encrypted name');
@@ -56,7 +60,7 @@
         );
         const parsed = JSON.parse(decoder.decode(plain));
         if (typeof parsed.n !== 'string' || parsed.n === '') throw new Error('Empty encrypted name');
-        return { kind, name: parsed.n, type: typeof parsed.t === 'string' ? parsed.t : null };
+        return { kind, name: cleanName(parsed.n), type: typeof parsed.t === 'string' ? parsed.t : null };
     }
 
     // A name for one recipient: an inbox uploader only has the owner's public key
@@ -99,7 +103,6 @@
     const STORE = 'keys';
     const ENTRY = 'current';
     const SIGN_IN_ENTRY = 'sign-in';
-    // Argon2id keys made at sign-in for an account still on PBKDF2, until the dashboard moves the account
     const UPGRADE_ENTRY = 'kdf-upgrade';
 
     function database() {
@@ -171,65 +174,16 @@
         });
     }
 
-    // The sign-in hand-offs only have to cross from the sign-in page to the dashboard, so they're dated and good for
-    // HANDOFF_TTL. Anything older is never used, and every page that loads this file deletes it (sweepHandoffs).
-    const HANDOFF_TTL = 10 * 60 * 1000;
-    const handoffFresh = (entry) => !!entry && typeof entry.at === 'number' && Date.now() - entry.at >= 0 && Date.now() - entry.at < HANDOFF_TTL;
-
-    function holdSignInKey(wrapKey) {
-        return storeAction('readwrite', (store) => store.put({ key: wrapKey, at: Date.now() }, SIGN_IN_ENTRY)).catch(() => {});
-    }
-
-    function takeSignInKey() {
-        return storeAction('readonly', (store) => store.get(SIGN_IN_ENTRY)).catch(() => null).then(async (entry) => {
-            await storeAction('readwrite', (store) => store.delete(SIGN_IN_ENTRY)).catch(() => {});
-            // An undated entry is from an older version: never used
-            return handoffFresh(entry) && entry.key ? entry.key : null;
-        });
-    }
-
+    // Sign-in once left keys here for the dashboard. It doesn't any more, so anything still there goes.
     async function sweepHandoffs() {
-        for (const name of [SIGN_IN_ENTRY, UPGRADE_ENTRY]) {
-            const entry = await storeAction('readonly', (store) => store.get(name)).catch(() => null);
-            if (entry && !handoffFresh(entry)) await storeAction('readwrite', (store) => store.delete(name)).catch(() => {});
-        }
-    }
-
-    function holdKdfUpgrade(value) {
-        return storeAction('readwrite', (store) => store.put(value, UPGRADE_ENTRY)).catch(() => {});
-    }
-
-    // Moves the account to Argon2id with the keys the sign-in page made. Used once, then gone; if it fails the
-    // account simply stays on PBKDF2 and tries again at the next sign-in.
-    async function finishKdfUpgrade() {
-        if (!window.csrfFetch || !window.BoxedKeys || !window.BoxedKeys.prepareKdfUpgrade) return;
-        const held = await storeAction('readonly', (store) => store.get(UPGRADE_ENTRY)).catch(() => null);
-        if (!held) return;
-        await storeAction('readwrite', (store) => store.delete(UPGRADE_ENTRY)).catch(() => {});
-        if (!handoffFresh(held)) return;
-        try {
-            const data = await (await originalFetch('includes/keys_api.php?action=get_user_key_bundle', { credentials: 'same-origin' })).json();
-            if (!data.success || !data.bundle) return;
-            const body = await window.BoxedKeys.prepareKdfUpgrade(held, data.bundle);
-            if (!body) return;
-            const result = await (await window.csrfFetch('includes/keys_api.php?action=upgrade_kdf', {
-                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
-            })).json();
-            if (!result.success) console.warn('Could not move this account to Argon2id:', result.message);
-        } catch (error) {
-            console.warn('Could not move this account to Argon2id:', error);
-        }
+        for (const name of [SIGN_IN_ENTRY, UPGRADE_ENTRY]) await storeAction('readwrite', (store) => store.delete(name)).catch(() => {});
     }
 
     async function unwrapStoredKey() {
         const response = await originalFetch('includes/keys_api.php?action=get_user_key_bundle', { credentials: 'same-origin' });
         const data = await response.json();
         const sealedKey = data.success && data.bundle ? data.bundle.encrypted_name_key : null;
-        const signInKey = await takeSignInKey();
         if (!sealedKey) return null;
-        if (signInKey) {
-            await window.BoxedKeys.loadUserKeysWithWrapKey(signInKey, data.bundle).catch((error) => console.error('Sign-in key did not open the account key:', error));
-        }
         let privateKey = null;
         try {
             privateKey = window.BoxedKeys.getCurrentUserPrivateKeyOrThrow();
@@ -644,8 +598,6 @@
         // Signed out means the key is gone from this browser
         // (The code step of sign-in comes after the password, so the key it derived has to survive that page)
         if (/\/login\.php$/.test(location.pathname) && !document.querySelector('input[name="2fa_code"]')) forget();
-        // Signed in on the dashboard: an account still on PBKDF2 moves to Argon2id now
-        else waitForNavigation().then(finishKdfUpgrade);
     }
 
     const EXTENSION_TYPES = {
@@ -672,9 +624,10 @@
         return Number(window.boxedNamesVersion || 0) >= 1;
     }
 
-    // What to send for a new or changed name, or null if this account still uses plain names
+    // What to send for a new or changed name. Every account has encrypted names, so a page that says this one doesn't is
+    // wrong (or the account is seconds old and still being set up): it stops here, and never sends the name readable.
     async function sealFor(isFolder, name, type) {
-        if (!active()) return null;
+        if (!active()) throw new Error("Boxed is still setting up encrypted names. Reload the page and try again.");
         const key = await nameKey();
         if (!key) throw new Error('The name key is locked');
         return seal(key, '1', isFolder ? 'd' : 'f', name, isFolder ? undefined : usefulType(type, name));
@@ -808,7 +761,6 @@
     // from sign-in so there's no extra prompt. If anything stops it, nothing has changed and it tries again next sign-in.
     async function switchOver() {
         try {
-            const signInKey = await takeSignInKey();
             // A locked page waits for its unlock before asking for anything
             await (window.bxWhenUnlocked || Promise.resolve());
             const data = await (await originalFetch('includes/keys_api.php?action=get_user_key_bundle', { credentials: 'same-origin' })).json();
@@ -817,8 +769,7 @@
             try {
                 window.BoxedKeys.getCurrentUserPrivateKeyOrThrow();
             } catch (error) {
-                if (!signInKey) return;
-                await window.BoxedKeys.loadUserKeysWithWrapKey(signInKey, data.bundle);
+                return;
             }
             await migrate();
             window.location.reload();
@@ -987,7 +938,7 @@
 
     window.BoxedNames = {
         resealForSpace,
-        seal, open, openFromRecipient, forget, lockNames, fillNames, active, sealFor, sealForRecipient, linkNameKey, holdSignInKey, holdKdfUpgrade, sealLocal, openLocal,
+        seal, open, cleanName, openFromRecipient, forget, lockNames, fillNames, active, sealFor, sealForRecipient, linkNameKey, sealLocal, openLocal,
         // The account's own name key (for sharing), or null while locked or on an account without encrypted names
         accountNameKey: () => nameKey(),
         // fetch without filling in names (js/shares.js needs its share list before it can open names inside shares)

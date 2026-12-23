@@ -72,8 +72,8 @@ All of the browser code that handles keys and plaintext is in `web/js/`. These a
 
 | What it does | Where |
 |---|---|
-| Stretch your encryption password into a key (Argon2id, 64 MB, 3 passes, then HKDF) | `web/js/keys.js: deriveSecrets()` |
-| Same, the password key used to lock your private key | `web/js/keys.js: derivePasswordKey()` |
+| Stretch your encryption password into a key (Argon2id, 64 MB, 3 passes, then HKDF) | `web/js/keys.js: deriveWrapKey()` |
+| Stretch your login password into the sign-in code (same settings, its own salt) | `web/js/keys.js: deriveLoginSecret()` |
 | Make the sign-in secret from your login password. Your encryption password never goes into it | `web/js/keys.js: deriveLoginSecret()` |
 | Lock your private key before it's stored | `web/js/keys.js: encryptPrivateKeyForStorage()` |
 | Open your private key on your device | `web/js/keys.js: decryptPrivateKeyFromStorage()` |

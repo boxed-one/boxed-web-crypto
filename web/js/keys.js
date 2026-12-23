@@ -2,7 +2,7 @@
  * Boxed file storage - Client-side key management (v2)
  *
  * Responsibilities:
- * - Derive two separate secrets from the password (see deriveSecrets): one to log in, one to lock Priv_U.
+ * - Derive the login secret from the login password, and the key that locks Priv_U from the encryption password.
  * - Generate per-user public/private key pair (Pub_U, Priv_U).
  * - Encrypt/decrypt private key with K_PW for storage on the server.
  * - Generate per-file AES-GCM keys (K_file).
@@ -26,21 +26,7 @@
 
     const subtle = window.crypto.subtle;
 
-    // KDF parameters for K_PW (password-derived key used to encrypt Priv_U)
-    const KDF_PARAMS = {
-        name: 'PBKDF2',
-        hash: 'SHA-256',
-        iterations: 300000 // Higher than v1 (100k); can be tuned
-    };
-
-    // Current scheme: the server only ever receives the login secret, never the password or anything that unlocks Priv_U
-    const SPLIT_KDF = {
-        name: 'PBKDF2-HKDF-v2',
-        hash: 'SHA-256',
-        iterations: 600000
-    };
-
-    // Version 3: Argon2id instead of PBKDF2, so each guess needs 64 MB of memory and can't be run in bulk on graphics
+    // Passwords go through Argon2id, so each guess needs 64 MB of memory and can't be run in bulk on graphics
     // cards. Its settings travel with the account, written "m=<KiB>,t=<passes>,p=<lanes>" in kdf_hash.
     const ARGON_KDF_NAME = 'ARGON2ID-SPLIT';
     // The settings new keys get: 64 MB, 3 passes, 1 lane, the same as the apps
@@ -108,102 +94,33 @@
         return arr;
     }
 
-    /**
-     * Derive password-based key K_PW from a password and per-user salt.
-     *
-     * @param {string} password
-     * @param {ArrayBuffer|Uint8Array} saltBytes
-     * @returns {Promise<CryptoKey>} AES-GCM key (non-extractable) usable for encrypt/decrypt ("wrap") operations.
-     */
-    async function derivePasswordKey(password, saltBytes) {
-        const salt = saltBytes instanceof ArrayBuffer ? new Uint8Array(saltBytes) : new Uint8Array(saltBytes);
-
-        const keyMaterial = await subtle.importKey(
-            'raw',
-            enc.encode(password),
-            { name: 'PBKDF2' },
-            false,
-            ['deriveKey']
-        );
-
-        const key = await subtle.deriveKey(
-            {
-                name: KDF_PARAMS.name,
-                salt,
-                iterations: KDF_PARAMS.iterations,
-                hash: KDF_PARAMS.hash
-            },
-            keyMaterial,
-            {
-                name: WRAP_ALG.name,
-                length: WRAP_ALG.length
-            },
-            false, // non-extractable
-            ['encrypt', 'decrypt']
-        );
-
-        return key;
-    }
-
-    /**
-     * Derive the login secret and the key that locks Priv_U. HKDF keeps them independent,
-     * so knowing the login secret reveals nothing about the locking key.
-     *
-     * @returns {Promise<{ authSecret: string, wrapKey: CryptoKey }>} authSecret is hex, sent as the account's password
-     */
-    // `kdf` is PBKDF2's round count (version 2), or { argon2: { memory, passes, lanes } } (version 3)
-    async function deriveSecrets(password, saltBytes, kdf) {
-        const argon = kdf && typeof kdf === 'object' ? kdf.argon2 : null;
-        let master;
-        if (argon) {
-            if (!window.hashwasm || typeof window.hashwasm.argon2id !== 'function') throw new Error('Argon2id is not available');
-            master = (await window.hashwasm.argon2id({
-                password: enc.encode(password), salt: new Uint8Array(saltBytes),
-                parallelism: argon.lanes, iterations: argon.passes, memorySize: argon.memory,
-                hashLength: 32, outputType: 'binary'
-            })).buffer;
-        } else {
-            const keyMaterial = await subtle.importKey('raw', enc.encode(password), { name: 'PBKDF2' }, false, ['deriveBits']);
-            master = await subtle.deriveBits(
-                { name: 'PBKDF2', salt: new Uint8Array(saltBytes), iterations: kdf, hash: SPLIT_KDF.hash },
-                keyMaterial,
-                256
-            );
-        }
-        const hkdfKey = await subtle.importKey('raw', master, 'HKDF', false, ['deriveBits', 'deriveKey']);
-        new Uint8Array(master).fill(0);
-        const hkdf = (info) => ({ name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(32), info: enc.encode(info) });
-        const version = argon ? 'v3' : 'v2';
-
-        const authBytes = new Uint8Array(await subtle.deriveBits(hkdf('boxed-auth-' + version), hkdfKey, 256));
-        const authSecret = Array.from(authBytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
-        const wrapKey = await subtle.deriveKey(
-            hkdf('boxed-wrap-' + version),
-            hkdfKey,
-            { name: WRAP_ALG.name, length: WRAP_ALG.length },
-            false,
-            ['encrypt', 'decrypt']
-        );
-        return { authSecret, wrapKey };
-    }
-
-    /*
-     * A separate login password, sign-in version 4: Argon2id over the login password
-     * with its own salt, then HKDF with its own label. Only this login secret goes to the server. The encryption
-     * password never leaves the browser: it only opens the private key (deriveSecrets' wrapKey, with the account's key salt).
-     */
-    const LOGIN_VERSION = 4;
-
-    async function deriveLoginSecret(password, saltBytes, argon) {
+    async function argonMaster(password, saltBytes, argon) {
         if (!window.hashwasm || typeof window.hashwasm.argon2id !== 'function') throw new Error('Argon2id is not available');
         const master = await window.hashwasm.argon2id({
             password: enc.encode(password), salt: new Uint8Array(saltBytes),
             parallelism: argon.lanes, iterations: argon.passes, memorySize: argon.memory,
             hashLength: 32, outputType: 'binary'
         });
-        const hkdfKey = await subtle.importKey('raw', master, 'HKDF', false, ['deriveBits']);
+        const hkdfKey = await subtle.importKey('raw', master, 'HKDF', false, ['deriveBits', 'deriveKey']);
         master.fill(0);
-        const bytes = new Uint8Array(await subtle.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(32), info: enc.encode('boxed-login-v1') }, hkdfKey, 256));
+        return hkdfKey;
+    }
+    const hkdf = (info) => ({ name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(32), info: enc.encode(info) });
+
+    /** The key that locks Priv_U, from the encryption password. Neither ever leaves the browser. */
+    async function deriveWrapKey(password, saltBytes, argon) {
+        return subtle.deriveKey(hkdf('boxed-wrap-v3'), await argonMaster(password, saltBytes, argon), { name: WRAP_ALG.name, length: WRAP_ALG.length }, false, ['encrypt', 'decrypt']);
+    }
+
+    /*
+     * A separate login password, sign-in version 4: Argon2id over the login password
+     * with its own salt, then HKDF with its own label. Only this login secret goes to the server. The encryption
+     * password never leaves the browser: it only opens the private key (deriveWrapKey, with the account's key salt).
+     */
+    const LOGIN_VERSION = 4;
+
+    async function deriveLoginSecret(password, saltBytes, argon) {
+        const bytes = new Uint8Array(await subtle.deriveBits(hkdf('boxed-login-v1'), await argonMaster(password, saltBytes, argon), 256));
         return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
     }
 
@@ -214,43 +131,10 @@
         return { login_salt: arrayBufferToBase64(salt.buffer), login_kdf: ARGON_DEFAULT, auth_secret: secret };
     }
 
-    /** The login secret for an answer from prelogin or auth_params, whichever version the account is on */
+    /** The login secret for an answer from prelogin or auth_params. Any other version is refused, never answered with the password itself. */
     async function secretFromParams(password, params) {
-        if (params.version === LOGIN_VERSION) return deriveLoginSecret(password, base64ToArrayBuffer(params.salt), argonSettings(params.kdf));
-        return (await deriveSecrets(password, base64ToArrayBuffer(params.salt), kdfFromParams(params))).authSecret;
-    }
-
-    /** The key settings from a sign-in answer: version 3 is Argon2id, version 2 PBKDF2 */
-    function kdfFromParams(params) {
-        if (params.version === 3 || params.version === LOGIN_VERSION) return { argon2: argonSettings(params.kdf) };
-        // PBKDF2 below the 600,000 rounds every account uses is refused, for the same reason
-        if (!Number.isInteger(params.iterations) || params.iterations < SPLIT_KDF.iterations || params.iterations > 10000000) {
-            throw new Error('The server offered weaker password protection than Boxed accepts.');
-        }
-        return params.iterations;
-    }
-
-    // The strongest sign-in protection this browser has seen each account use. Once an account is on Argon2id here,
-    // an answer with the older settings is refused. Kept as a hash of the email, never the email itself.
-    async function kdfFloorKey(email) {
-        const digest = new Uint8Array(await subtle.digest('SHA-256', enc.encode(String(email).trim().toLowerCase())));
-        return 'boxedKdfFloor-' + Array.from(digest.slice(0, 12), (b) => b.toString(16).padStart(2, '0')).join('');
-    }
-
-    async function checkKdfFloor(email, params) {
-        try {
-            const floor = Number(localStorage.getItem(await kdfFloorKey(email)) || 0);
-            if (params.version < floor) throw new Error('The server offered weaker sign-in protection than your account already uses. Please contact support.');
-        } catch (error) {
-            if (error && /weaker/.test(error.message)) throw error;
-        }
-    }
-
-    async function recordKdfFloor(email, version) {
-        try {
-            const key = await kdfFloorKey(email);
-            if (version > Number(localStorage.getItem(key) || 0)) localStorage.setItem(key, String(version));
-        } catch (error) { /* storage unavailable: nothing remembered */ }
+        if (params.version !== LOGIN_VERSION) throw new Error('This version of the page doesn\'t know your account\'s sign-in settings. Reload the page.');
+        return deriveLoginSecret(password, base64ToArrayBuffer(params.salt), argonSettings(params.kdf));
     }
 
     /**
@@ -336,15 +220,13 @@
      *   salt: string,       // base64 salt for KDF
      *   iv: string,         // base64 IV for AES-GCM
      *   kdf: { name: string, hash: string, iterations: number },
-     *   authSecret: string  // goes to the server in place of the password
      * }>}
      */
     async function encryptPrivateKeyForStorage(privateKey, password) {
         const salt = getRandomBytes(32);
         const iv = getRandomBytes(WRAP_ALG.ivBytes);
 
-        // New keys always use Argon2id (version 3)
-        const { authSecret, wrapKey: kPw } = await deriveSecrets(password, salt, { argon2: argonSettings(ARGON_DEFAULT) });
+        const kPw = await deriveWrapKey(password, salt, argonSettings(ARGON_DEFAULT));
         const pkcs8 = await subtle.exportKey('pkcs8', privateKey);
 
         const ciphertext = await subtle.encrypt(
@@ -364,8 +246,7 @@
                 name: ARGON_KDF_NAME,
                 hash: ARGON_DEFAULT,
                 iterations: argonSettings(ARGON_DEFAULT).passes
-            },
-            authSecret
+            }
         };
     }
 
@@ -419,18 +300,6 @@
         return { displayKey: recoveryKeyToText(bytes), auth, wrapped: arrayBufferToBase64(wrapped), iv: arrayBufferToBase64(iv.buffer) };
     }
 
-    // Older bundles are locked directly with a PBKDF2 key, and migrate at their next login
-    async function deriveLegacyWrapKey(password, salt, kdf) {
-        const keyMaterial = await subtle.importKey('raw', enc.encode(password), { name: 'PBKDF2' }, false, ['deriveKey']);
-        return subtle.deriveKey(
-            { name: kdf.name, salt: new Uint8Array(salt), iterations: kdf.iterations, hash: kdf.hash },
-            keyMaterial,
-            { name: WRAP_ALG.name, length: WRAP_ALG.length },
-            false,
-            ['decrypt']
-        );
-    }
-
     /**
      * Decrypt an encrypted private key blob using password and stored KDF params.
      *
@@ -463,17 +332,8 @@
         const iv = new Uint8Array(base64ToArrayBuffer(ivB64));
         const ciphertext = base64ToArrayBuffer(encPrivKeyB64);
 
-        const effectiveKdf = {
-            name: kdfParams && kdfParams.name ? kdfParams.name : KDF_PARAMS.name,
-            hash: kdfParams && kdfParams.hash ? kdfParams.hash : KDF_PARAMS.hash,
-            iterations: kdfParams && kdfParams.iterations ? kdfParams.iterations : KDF_PARAMS.iterations
-        };
-
-        const kPw = effectiveKdf.name === ARGON_KDF_NAME
-            ? (await deriveSecrets(password, salt, { argon2: argonSettings(effectiveKdf.hash) })).wrapKey
-            : effectiveKdf.name === SPLIT_KDF.name
-            ? (await deriveSecrets(password, salt, effectiveKdf.iterations)).wrapKey
-            : await deriveLegacyWrapKey(password, salt, effectiveKdf);
+        if (!kdfParams || kdfParams.name !== ARGON_KDF_NAME) throw new Error('Unknown key settings');
+        const kPw = await deriveWrapKey(password, salt, argonSettings(kdfParams.hash));
 
         const pkcs8 = await subtle.decrypt(
             {
@@ -694,8 +554,8 @@
     }
 
     const notMine = () => Object.assign(new Error("This file's key wasn't made by your account, so Boxed won't open it. Please contact support."), { permanent: true, untrusted: true });
-    // "file:<id>" or "version:<id>" -> Promise<boolean>, so each asks once per visit. An answer is for that one thing:
-    // saying yes to a file says nothing about its older versions, whose keys are other keys.
+    // "file:<id>:<hash of the key grant>" or "version:…" -> Promise<boolean>, so each asks once per visit. An answer is for
+    // that one key: saying yes to a file says nothing about its older versions, or about another key sent for it later.
     const askedAbout = new Map();
 
     /**
@@ -722,7 +582,7 @@
             // The request link the server says sent it, for the question's wording only (Task 5's dialog)
             linkTitle = vouched.linkTitle;
         }
-        const askKey = target ? `${target.kind === 'version' ? 'version' : 'file'}:${target.id}` : `file:${fileId}`;
+        const askKey = (target ? `${target.kind === 'version' ? 'version' : 'file'}:${target.id}` : `file:${fileId}`) + ':' + await grantHash(grant);
         if (!askedAbout.has(askKey)) {
             const shownName = typeof name === 'string' && name !== '' ? name : null;
             if (window.BoxedGrantAck && typeof window.BoxedGrantAck.ask === 'function') {
@@ -736,6 +596,15 @@
         }
         if (!(await askedAbout.get(askKey))) throw Object.assign(new Error('Not opened.'), { permanent: true, declined: true });
         if (target) grantHash(grant).then((hash) => postGrants('confirm', { kind: target.kind, items: [{ id: Number(target.id), mac: expected, grant_hash: hash }] })).catch(() => {});
+    }
+
+    /**
+     * What every page that opens or saves a file calls when the server says it isn't encrypted: it's never opened. Boxed
+     * encrypts everything, nothing about plain contents can be checked, and the server could say it of any file to swap
+     * what's in it.
+     */
+    async function plainFileUrl() {
+        throw Object.assign(new Error("This file isn't end-to-end encrypted, so its contents can't be checked and Boxed won't open it."), { permanent: true });
     }
 
     /**
@@ -896,70 +765,6 @@
         } finally {
             confirming = false;
         }
-        // After that, the one-time question about files from before Boxed kept track of where files came from
-        // (js/grant-ack.js). It never holds anything up.
-        try {
-            if (window.BoxedGrantAck && typeof window.BoxedGrantAck.legacy === 'function') Promise.resolve(window.BoxedGrantAck.legacy(ownerTag)).catch(() => {});
-        } catch (error) { /* the question is asked another time */ }
-    }
-
-    /**
-     * "Trust them all" on that one-time question: stamps the files and older versions the server lists as being from
-     * before origins were kept (the grants list), a page at a time. Nothing else is touched:
-     *   - only rows that list returns, and never more than `limit`, the number the person was shown and agreed to;
-     *   - only a key made for this account (it opens with the account's private key), never a share's grant;
-     *   - the stamp is the account's own MAC, and the server saves it only on this account's own unstamped rows.
-     * Resolves to how many were saved. If it stops partway, what's left asks when it's opened, unless the caller
-     * finishes it later: note(left, done), if given, hears how many of `limit` are still allowed just before each
-     * batch is sent (so a count kept from it can never allow more than the person agreed to, even if the answer to
-     * that request is lost), and done = true once there is nothing more to do (the lists ran out or the limit did).
-     * js/grant-ack.js keeps that count in this browser and calls again with it at the next unlock.
-     */
-    async function trustLegacy(limit, note) {
-        let left = Number.isSafeInteger(limit) && limit > 0 ? limit : 0;
-        let saved = 0;
-        let finished = false;
-        const tell = (done) => { try { if (typeof note === 'function') note(left, done); } catch (e) { /* the caller's note is its own business */ } };
-        try {
-            if (!currentIdentity || !currentUserPrivateKey) return saved;
-            for (const kind of ['file', 'version']) {
-                let after = 0;
-                while (left > 0) {
-                    const page = await getGrants(`action=legacy_list&kind=${kind}&after=${after}`);
-                    const rows = Array.isArray(page.items) ? page.items : [];
-                    const items = [];
-                    const from = after;
-                    for (const row of rows) {
-                        const id = Number(row && row.id);
-                        if (!Number.isSafeInteger(id) || id <= after) continue;
-                        after = id;
-                        if (left <= 0) break;
-                        if (typeof row.grant !== 'string' || row.grant === '') continue;
-                        if (window.BoxedShares && typeof window.BoxedShares.isShareGrant === 'function' && window.BoxedShares.isShareGrant(row.grant)) continue;
-                        try {
-                            const raw = new Uint8Array(await subtle.decrypt({ name: USER_KEY_PAIR_ALG.name }, currentUserPrivateKey, base64ToArrayBuffer(row.grant)));
-                            const isKey = raw.length === 32;
-                            raw.fill(0);
-                            if (!isKey) continue;
-                        } catch (e) { continue; /* not a key made for this account */ }
-                        const mac = await grantMac(row.grant);
-                        if (!mac) continue;
-                        items.push({ id, mac, grant_hash: await grantHash(row.grant) });
-                        left--;
-                    }
-                    if (items.length) {
-                        tell(false);
-                        saved += (await postGrants('confirm', { kind, items })).saved || 0;
-                    }
-                    if (!page.more || after === from) break; // a list that doesn't move on is never asked twice
-                }
-            }
-            finished = true;
-        } catch (error) {
-            console.warn('Could not finish trusting older files:', error.message);
-        }
-        if (finished) tell(true);
-        return saved;
     }
 
     /**
@@ -1013,10 +818,15 @@
         return saved;
     }
 
-    async function decryptFileKeyForCurrentUser(privateKey, encKFileB64, expectedFileId, expectedMac, confirmAs, name) {
+    // shared: true only where the person opened the file as someone else's, through Shared with Me. Never the server's
+    // word: anything else is one of this account's own files, whose key never comes from a share
+    async function decryptFileKeyForCurrentUser(privateKey, encKFileB64, expectedFileId, expectedMac, confirmAs, name, shared = false) {
         // A member of a share opens the file key with the share's key instead (js/shares.js), checking it is the
         // grant for the file that was asked for
-        if (window.BoxedShares && window.BoxedShares.isShareGrant(encKFileB64)) return window.BoxedShares.unwrapGrant(encKFileB64, expectedFileId);
+        if (window.BoxedShares && window.BoxedShares.isShareGrant(encKFileB64)) {
+            if (shared !== true) throw notMine();
+            return window.BoxedShares.unwrapGrant(encKFileB64, expectedFileId);
+        }
         // One of this account's own files: callers that pass the grant's MAC (even null) get it checked
         if (expectedMac !== undefined) await checkOwnGrant(encKFileB64, expectedMac, expectedFileId, confirmAs, name);
         const cipher = base64ToArrayBuffer(encKFileB64);
@@ -1055,7 +865,7 @@
      */
     let currentUserPrivateKey = null;
     let currentUserPublicKey = null;
-    let currentIdentity = null; // { signingKey, signingPublic (raw bytes), secretKey, macKey } or null
+    let currentIdentity = null; // { signingKey, signingPublic (raw bytes), openKey, secretKey, macKey } or null
 
     /*
      * Keys derived from the account's RSA private key: nothing new is stored, every device
@@ -1076,6 +886,8 @@
         const identity = {
             signingKey: null,
             signingPublic: null,
+            // The RSA private key itself, not extractable: proves the account's first signing key (firstKeyProof)
+            openKey: await subtle.importKey('pkcs8', pkcs8, USER_KEY_PAIR_ALG, false, ['decrypt']),
             secretKey: await subtle.deriveKey(params('boxed-account-secret-v1'), material, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']),
             macKey: await subtle.deriveKey(params('boxed-account-mac-v1'), material, { name: 'HMAC', hash: 'SHA-256', length: 256 }, false, ['sign', 'verify']),
         };
@@ -1284,6 +1096,19 @@
         return data;
     }
 
+    /**
+     * Proof that this browser holds the private key, for the account's first signing key (KeyProof::verifyFirstKey):
+     * opens the secret the server locked to the account's public key and answers with an HMAC made with it. The opened
+     * value itself is never sent, so a server can't have a file key opened by passing it off as the secret.
+     */
+    async function firstKeyProof(identity, data, signing) {
+        const secret = await subtle.decrypt({ name: 'RSA-OAEP' }, identity.openKey, base64ToArrayBuffer(data.locked_secret));
+        const key = await subtle.importKey('raw', secret, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+        new Uint8Array(secret).fill(0);
+        const message = enc.encode(['boxed-key-proof-v1', 'publish_signing_key', String(data.user), data.challenge, signing].join('\n'));
+        return { challenge: data.challenge, proof: bytesToB64(await subtle.sign('HMAC', key, message)) };
+    }
+
     /** Puts the signing public key on the server if it has none. False if the server holds a different one. */
     async function publishSigningKey(identity, bundle) {
         if (!identity || !identity.signingPublic || typeof window.csrfFetch !== 'function') return false;
@@ -1292,7 +1117,9 @@
             if (bundle.signing_public_key !== mine) console.warn('The server holds a different signing key for this account.');
             return bundle.signing_public_key === mine;
         }
-        const answer = await postKeys('publish_signing_key', { signing_key: mine });
+        const data = await (await fetch('includes/keys_api.php?action=key_challenge&publish=1', { credentials: 'same-origin' })).json();
+        if (!data.success) return false;
+        const answer = await postKeys('publish_signing_key', { signing_key: mine, ...(data.locked_secret ? await firstKeyProof(identity, data, mine) : {}) });
         return answer.success === true && answer.signing_key === mine;
     }
 
@@ -1413,30 +1240,21 @@
     }
 
     /** Replaces the locked key on the server, proving with the signing key that this browser holds it */
-    async function sendKeyBundle(identity, bundle, mode, confirmWith = null) {
+    async function sendKeyBundle(identity, bundle, confirmWith = null) {
         const data = await (await fetch('includes/keys_api.php?action=key_challenge', { credentials: 'same-origin' })).json();
         if (!data.success) throw new Error(data.message || 'Please try again in a few minutes.');
         if (!data.has_signing_key && !(await publishSigningKey(identity, null))) throw new Error("Boxed couldn't confirm this browser holds your key. Please reload and try again.");
         const signature = await signProof(identity, data.user, data.purpose, data.challenge, await bundleBinding(bundle));
-        const answer = await postKeys('set_key_bundle', { key_bundle: bundle, challenge: data.challenge, signature, mode, ...(confirmWith || {}) });
+        const answer = await postKeys('set_key_bundle', { key_bundle: bundle, challenge: data.challenge, signature, mode: 'change', ...(confirmWith || {}) });
         if (!answer.success) {
             throw Object.assign(new Error(answer.message || 'Your encryption password was not changed.'), { needsCode: !!answer.needs_code });
         }
     }
 
-    /**
-     * After the encryption password opened the key: the signing key is published if the server has none, and an
-     * account with a separate login password moves older key settings (PBKDF2) to Argon2id, with the same password.
-     * (An account with one password moves at sign-in instead, because its login secret comes from the same settings.)
-     */
-    async function afterPasswordUnlock(password) {
+    /** After the encryption password opened the key: the signing key is published if the server has none */
+    async function afterPasswordUnlock() {
         if (typeof window.csrfFetch !== 'function' || !currentIdentity) return;
-        const bundle = await serverBundle();
-        await publishSigningKey(currentIdentity, bundle);
-        if (!bundle.login_separate || bundle.kdf_name === ARGON_KDF_NAME) return;
-        const priv = await decryptPrivateKeyFromStorage(password, bundle.encrypted_private_key, bundle.kdf_salt, bundle.kdf_iv,
-            { name: bundle.kdf_name, hash: bundle.kdf_hash, iterations: bundle.kdf_iterations }, true);
-        await sendKeyBundle(currentIdentity, await lockedBundle(priv, password, bundle.public_key), 'upgrade');
+        await publishSigningKey(currentIdentity, await serverBundle());
     }
 
     const BoxedKeys = {
@@ -1528,20 +1346,25 @@
         },
 
         /**
-         * Chooses (an account with one password, right after signing in) or changes the login password. Refused if it
-         * is the encryption password. currentPassword is the current login password, or null right after sign-in.
+         * Changes the login password. Refused if the new one is the encryption password. With two-factor on the server
+         * asks for a code: needsCode comes back, and the caller tries again with one.
          */
-        async setLoginPassword(newPassword, currentPassword) {
+        async setLoginPassword(newPassword, currentPassword, code = '') {
             const bundle = await serverBundle();
             if (await this.opensPrivateKey(newPassword, bundle)) {
                 return { error: 'This is your encryption password. Choose a different one.' };
             }
             const next = await makeLoginSecret(newPassword);
-            const body = { login_salt: next.login_salt, login_kdf: next.login_kdf, auth_secret: next.auth_secret };
-            if (currentPassword) body.current_secret = await this.sessionSecret(currentPassword);
+            const body = { login_salt: next.login_salt, login_kdf: next.login_kdf, auth_secret: next.auth_secret, code };
+            try {
+                body.current_secret = await this.sessionSecret(currentPassword);
+            } catch (error) {
+                // Its own refusals say what to do, so they're shown as they are; a lost connection still throws
+                if (error.name !== 'Error') throw error;
+                return { error: error.message };
+            }
             const answer = await postKeys('set_login_password', body);
-            if (!answer.success) return { error: answer.message || 'Your login password was not saved.' };
-            if (window.boxedUserEmail) await recordKdfFloor(window.boxedUserEmail, LOGIN_VERSION);
+            if (!answer.success) return { error: answer.message || 'Your login password was not saved.', needsCode: !!answer.needs_code };
             return { ok: true, changed: !!answer.changed };
         },
 
@@ -1551,7 +1374,6 @@
          */
         async changeEncryptionPassword(currentPassword, newPassword, confirmWith = null) {
             const bundle = await serverBundle();
-            if (!bundle.login_separate) throw new Error('Choose a login password first.');
             let priv;
             try {
                 priv = await decryptPrivateKeyFromStorage(currentPassword, bundle.encrypted_private_key, bundle.kdf_salt, bundle.kdf_iv,
@@ -1563,7 +1385,7 @@
             const identity = await deriveIdentity(pkcs8);
             await verifiedPublicKey(pkcs8, bundle.public_key);
             new Uint8Array(pkcs8).fill(0);
-            await sendKeyBundle(identity, await lockedBundle(priv, newPassword, bundle.public_key), 'change', confirmWith);
+            await sendKeyBundle(identity, await lockedBundle(priv, newPassword, bundle.public_key), confirmWith);
         },
 
         /**
@@ -1610,7 +1432,7 @@
                         return { unlocked: true };
                     }
                     stayRemember(pkcs8);
-                    if (!options.pkcs8) afterPasswordUnlock(password).catch(() => {});
+                    if (!options.pkcs8) afterPasswordUnlock().catch(() => {});
                     return { unlocked: true };
                 }
                 return result.logged_out ? { loggedOut: true, message: result.message } : { fallback: true, message: result.message };
@@ -1619,12 +1441,6 @@
             }
         },
 
-
-        kdfParams: Object.freeze({
-            name: KDF_PARAMS.name,
-            hash: KDF_PARAMS.hash,
-            iterations: KDF_PARAMS.iterations
-        }),
 
         userKeyPairAlg: Object.freeze({
             name: USER_KEY_PAIR_ALG.name,
@@ -1670,8 +1486,7 @@
                 encPrivKey: encBundle.encPrivKey,
                 salt: encBundle.salt,
                 iv: encBundle.iv,
-                kdf: encBundle.kdf,
-                authSecret: encBundle.authSecret
+                kdf: encBundle.kdf
             };
         },
 
@@ -1729,8 +1544,8 @@
             // Takes its own copy before the wipe below (only if Stay Unlocked is on in Settings)
             stayRemember(pkcs8);
             new Uint8Array(pkcs8).fill(0);
-            // Publishes the signing key, and moves older key settings to Argon2id, in the background
-            afterPasswordUnlock(password).catch((error) => console.warn('Key upkeep after unlock:', error && error.message));
+            // Publishes the signing key, in the background
+            afterPasswordUnlock().catch((error) => console.warn('Key upkeep after unlock:', error && error.message));
         },
 
         /**
@@ -1750,22 +1565,6 @@
         },
 
         recoveryKeyAuth,
-
-        /** The private key, unlocked with the key derived from the password at sign-in. */
-        async loadUserKeysWithWrapKey(wrapKey, bundle) {
-            const pkcs8 = await subtle.decrypt(
-                { name: WRAP_ALG.name, iv: new Uint8Array(base64ToArrayBuffer(bundle.kdf_iv)) },
-                wrapKey,
-                base64ToArrayBuffer(bundle.encrypted_private_key)
-            );
-            currentUserPublicKey = await verifiedPublicKey(pkcs8, bundle.public_key);
-            currentUserPrivateKey = await subtle.importKey('pkcs8', pkcs8, USER_KEY_PAIR_ALG, false, ['decrypt']);
-            await setIdentity(pkcs8);
-            // Takes its own copy before the wipe below (only if Stay Unlocked is on in Settings)
-            stayRemember(pkcs8);
-            new Uint8Array(pkcs8).fill(0);
-            publishSigningKey(currentIdentity, bundle).catch(() => {});
-        },
 
         /**
          * Makes a recovery key and locks a copy of the private key with it, using the current password
@@ -1795,159 +1594,29 @@
         },
 
         /**
-         * What to send the server as the password for this account, moving an older account
-         * to separate secrets first. Falls back to the password itself only if the account can't move yet.
-         * A wrong password comes back as { error }.
-         *
-         * Only updateOldAccount sends the typed password to the server, and only when the person asks for it,
-         * since the server won't say which accounts are still on the old format.
+         * What the sign-in page sends in place of the login password: { secret }, or { error } to show.
+         * The files stay locked until the encryption password is entered on the dashboard.
          */
-        async prepareLogin(email, password, csrfToken, updateOldAccount = false) {
-            if (!updateOldAccount) {
-                // The email goes in the body, so it stays out of the web server's log
-                const params = await (await fetch('includes/keys_api.php?action=prelogin', {
-                    method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email })
-                })).json();
-                if (!params.success) {
-                    return { error: params.message || 'Please try again in a few minutes.' };
-                }
-                // A separate login password: only the login secret is made, and the files stay locked until the
-                // encryption password is entered on the dashboard
-                if (params.version === LOGIN_VERSION) {
-                    try {
-                        await checkKdfFloor(email, params);
-                        const secret = await secretFromParams(password, params);
-                        await recordKdfFloor(email, LOGIN_VERSION);
-                        return { secret, separate: true };
-                    } catch (error) {
-                        return { error: error.message || 'Sign-in could not start.' };
-                    }
-                }
-                let derived;
-                try {
-                    await checkKdfFloor(email, params);
-                    derived = await deriveSecrets(password, base64ToArrayBuffer(params.salt), kdfFromParams(params));
-                } catch (error) {
-                    return { error: error.message || 'Sign-in could not start.' };
-                }
-                const { authSecret, wrapKey } = derived;
-                // Remembered here; a wrong password just means nothing stronger was learned
-                if (params.version === 3) await recordKdfFloor(email, 3);
-                // Lets the dashboard open the name key without asking for the password again
-                if (window.BoxedNames) await window.BoxedNames.holdSignInKey(wrapKey);
-                // Still on PBKDF2: the Argon2id keys are made now, while the password is here, and the dashboard
-                // finishes the move once signed in (see prepareKdfUpgrade). The password itself is never kept.
-                if (params.version === 2 && window.BoxedNames && window.BoxedNames.holdKdfUpgrade && window.hashwasm) {
-                    try {
-                        const salt = getRandomBytes(32);
-                        const next = await deriveSecrets(password, salt, { argon2: argonSettings(ARGON_DEFAULT) });
-                        await window.BoxedNames.holdKdfUpgrade({
-                            at: Date.now(), current: authSecret, next: next.authSecret,
-                            oldWrapKey: wrapKey, wrapKey: next.wrapKey, salt: arrayBufferToBase64(salt.buffer)
-                        });
-                    } catch (error) {
-                        console.warn('Could not prepare the Argon2id keys:', error);
-                    }
-                }
-                return { secret: authSecret };
-            }
-
-            const post = async (action, body) => (await fetch('includes/keys_api.php?action=' + action, {
-                method: 'POST',
-                credentials: 'same-origin',
-                headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
-                body: JSON.stringify(body)
+        async prepareLogin(email, password) {
+            // The email goes in the body, so it stays out of the web server's log
+            const params = await (await fetch('includes/keys_api.php?action=prelogin', {
+                method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email })
             })).json();
-
-            const begun = await post('migrate_begin', { email, password });
-            if (begun.skip) {
-                return { secret: password };
+            if (!params.success) return { error: params.message || 'Please try again in a few minutes.' };
+            try {
+                return { secret: await secretFromParams(password, params) };
+            } catch (error) {
+                return { error: error.message || 'Sign-in could not start.' };
             }
-            if (!begun.success) {
-                return { error: begun.message || 'Invalid email or password' };
-            }
-
-            let next;
-            if (begun.has_bundle) {
-                const b = begun.bundle;
-                try {
-                    const priv = await decryptPrivateKeyFromStorage(password, b.encrypted_private_key, b.kdf_salt, b.kdf_iv, { name: b.kdf_name, hash: b.kdf_hash, iterations: b.kdf_iterations }, true);
-                    next = await encryptPrivateKeyForStorage(priv, password);
-                } catch (error) {
-                    // The stored key is locked with some other password, so it can't move
-                    console.warn('Could not move this account to separate secrets:', error);
-                    return { secret: password };
-                }
-            } else {
-                const { publicKey, privateKey } = await generateUserKeyPair();
-                next = await encryptPrivateKeyForStorage(privateKey, password);
-                next.publicKeySpkiB64 = await exportKeyToBase64(publicKey, 'spki');
-            }
-
-            const finished = await post('migrate_finish', {
-                email,
-                password,
-                auth_secret: next.authSecret,
-                key_bundle: {
-                    public_key: next.publicKeySpkiB64 || null,
-                    encrypted_private_key: next.encPrivKey,
-                    kdf_salt: next.salt,
-                    kdf_iv: next.iv,
-                    kdf_name: next.kdf.name,
-                    kdf_hash: next.kdf.hash,
-                    kdf_iterations: next.kdf.iterations
-                }
-            });
-            return { secret: finished.success ? next.authSecret : password };
         },
 
         /**
-         * The request that moves a signed-in account from PBKDF2 to Argon2id, from what the sign-in page held:
-         * the private key is unlocked with the old key and locked again with the new one, unchanged inside.
-         * Null when there's nothing to move.
-         */
-        async prepareKdfUpgrade(held, bundle) {
-            if (!held || !bundle || bundle.kdf_name !== SPLIT_KDF.name || !held.oldWrapKey || !held.wrapKey) return null;
-            const pkcs8 = await subtle.decrypt(
-                { name: WRAP_ALG.name, iv: new Uint8Array(base64ToArrayBuffer(bundle.kdf_iv)) },
-                held.oldWrapKey,
-                base64ToArrayBuffer(bundle.encrypted_private_key)
-            );
-            const iv = getRandomBytes(WRAP_ALG.ivBytes);
-            const ciphertext = await subtle.encrypt({ name: WRAP_ALG.name, iv }, held.wrapKey, pkcs8);
-            new Uint8Array(pkcs8).fill(0);
-            // It has to open with the new key before the server keeps it
-            await subtle.decrypt({ name: WRAP_ALG.name, iv }, held.wrapKey, ciphertext);
-            // Chosen a login password since signing in: the server must not get secrets made from the encryption password
-            const separate = !!bundle.login_separate;
-            return {
-                current_secret: separate ? '' : held.current,
-                new_secret: separate ? '' : held.next,
-                key_bundle: {
-                    public_key: bundle.public_key,
-                    encrypted_private_key: arrayBufferToBase64(ciphertext),
-                    kdf_salt: held.salt,
-                    kdf_iv: arrayBufferToBase64(iv.buffer),
-                    kdf_name: ARGON_KDF_NAME,
-                    kdf_hash: ARGON_DEFAULT,
-                    kdf_iterations: argonSettings(ARGON_DEFAULT).passes
-                }
-            };
-        },
-
-        /**
-         * What to send the server to re-check the signed-in person's password (lock screen, Settings).
+         * What to send the server to re-check the signed-in person's login password (lock screen, Settings).
          */
         async sessionSecret(password) {
             const params = await (await fetch('includes/keys_api.php?action=auth_params', { credentials: 'same-origin' })).json();
             // If the settings can't be had, stop: sending the password itself would put it in the server's hands
             if (!params || !params.success) throw new Error('Boxed could not check your password right now. Try again.');
-            // Only an account from before derived sign-in (version 1) still signs in with the password itself
-            if (params.version === 1) return password;
-            if (params.version !== 2 && params.version !== 3 && params.version !== LOGIN_VERSION) {
-                throw new Error('This version of the page doesn\'t know your account\'s sign-in settings. Reload the page.');
-            }
-            // With a separate login password this is always the login password, never the encryption password
             return secretFromParams(password, params);
         },
 
@@ -2099,12 +1768,13 @@
         },
 
         // Low-level helpers exposed for other modules (encryption.js, sharing.js)
-        derivePasswordKey,
         generateFileKey,
         encryptBytesWithFileKey,
         decryptBytesWithFileKey,
         encryptFileKeyForRecipient,
         decryptFileKeyForCurrentUser,
+        // The only way to the contents of a file that isn't encrypted: asks first
+        plainFileUrl,
         grantMac,
         documentMac,
         confirmOwnGrants,
@@ -2112,8 +1782,6 @@
         grantConfirmed,
         versionGrantConfirmed,
         confirmLinkGrants,
-        // "Trust them all" for files from before origins were kept: stamps at most `limit` of the rows legacy_list returns
-        trustLegacy,
         // One file or version as it's opened: { ok, linkTitle } (the grant dialog asks only when ok is false)
         vouchNow,
         exportPublicKeyToBase64: (key) => exportKeyToBase64(key, 'spki'),
