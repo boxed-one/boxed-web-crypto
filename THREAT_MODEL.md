@@ -57,6 +57,7 @@ Can't:
 - Try passwords against your private key using a copy of the database alone. Locked keys are wrapped a second time with a server key that is kept outside the database. Without that key, a database copy has nothing to test guesses against.
 - Add itself, or anyone, to a share. Member lists are signed by the owner and by Admins the owner named, and every member's browser checks the chain.
 - Swap in a key of its own for your files. Your browser refuses a file key without a valid stamp made by your account, and a name key without a valid check.
+- Slip one of your private files or folders into something you share and have your browser share it. Your browser and apps share by themselves only what carries a proof, made with your account's own secret, of its file key, name and folder, all the way up to the item you shared. Anything else waits until you've checked it by name.
 - Make a valid proof for a file from a token, a computer or a request link. Those secrets are never held by Boxed in usable form.
 
 ### Whoever serves the website code
@@ -115,7 +116,7 @@ Removing someone cuts off their access on the server at once. The share then get
 
 Stopping a share cuts off everyone's access at once, revokes the computers and API tokens limited to it and turns off its invite links. The owner's browser then re-locks every name that was locked with the share's key under the owner's own name key, and the share and all its keys are deleted.
 
-A file a request link, Inbox Accept or Save to puts into one of the owner's shared folders is hidden from the people in it until the owner's browser has checked its key (the link's proof, or the owner's own stamp) and shared it. The owner's browser, and SDK and command line 1.13.0 or newer, never share a file key that only the owner's key opens unless it carries such a check; a file without one waits until the owner opens it and confirms it.
+A file a request link, Inbox Accept or Save to puts into one of the owner's shared folders is hidden from the people in it until the owner's browser has checked its key (the link's proof, or the owner's own stamp) and shared it. The owner's browser, and SDK and command line 1.13.0 or newer, never share a file key that only the owner's key opens unless it carries such a check. The website, the apps, SDK and command line 1.15.0 and Python SDK 1.13.0 or newer also check that the file, its name and its folder belong together. What can't be proven waits until the owner has checked it by name.
 
 A removed member may have kept copies of files they opened, and the keys to them. If they later also got hold of the encrypted files, for example from the storage host, they could open files that existed while they were a member. Files added after they're removed are protected by the new key.
 

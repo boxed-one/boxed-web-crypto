@@ -103,7 +103,10 @@
                     const name = opened ? opened.name : recoveredName(kind, row.mime_type);
                     if (!opened) recovered++;
                     const type = opened ? opened.type : (kind === 'f' && extensionFor(row.mime_type) ? row.mime_type : null);
-                    items.push({ id: row.id, kind, old: row.name, new: await window.BoxedNames.seal(ownKey, '1', kind, name, kind === 'f' && type ? type : undefined) });
+                    const sealed = await window.BoxedNames.seal(ownKey, '1', kind, name, kind === 'f' && type ? type : undefined);
+                    // A name this account gave stays its own under the account's key
+                    const proof = opened && window.BoxedPlaces ? await window.BoxedPlaces.carryName(kind === 'f' ? 'file' : 'folder', { encrypted_name: row.name, proof: row.proof }, sealed) : null;
+                    items.push({ id: row.id, kind, old: row.name, new: sealed, ...(proof ? { proof } : {}) });
                 }
             }
             if (items.length) await S.api('unshare_names', { share: id, items });

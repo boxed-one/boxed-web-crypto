@@ -166,6 +166,10 @@
     // Kept with the remembered keys (encrypted, on every device) and in this browser, and only ever moves forward, so a
     // server can't swap a share's owner or bring back an older member list or share key.
 
+    // The highest member list (lv), owner-signed list (olv) and key version (kv) seen; the oldest key version new things
+    // may be locked with (mk) and the member list that last took a key holder off (rl)
+    const FORWARD = ['lv', 'olv', 'kv', 'mk', 'rl'];
+
     function localMemorySlot(me) { return `boxedShareMemory-${me.id}`; }
 
     async function shareMemory(shareId) {
@@ -176,15 +180,15 @@
         try { synced = ((await loadContacts()).__shares || {})[shareId] || {}; } catch (e) { if (e.untrusted) throw e; }
         if (local.owner && synced.owner && (local.owner !== synced.owner || local.ownerFp !== synced.ownerFp)) throw untrusted("this share's owner changed");
         return { owner: local.owner || synced.owner || null, ownerFp: local.ownerFp || synced.ownerFp || null,
-                 lv: Math.max(local.lv || 0, synced.lv || 0), kv: Math.max(local.kv || 0, synced.kv || 0), olv: Math.max(local.olv || 0, synced.olv || 0) };
+                 ...Object.fromEntries(FORWARD.map((k) => [k, Math.max(local[k] || 0, synced[k] || 0)])) };
     }
 
     async function rememberShare(shareId, patch) {
         const me = await meFor(shareId);
         const before = await shareMemory(shareId);
         const next = { owner: before.owner || patch.owner || null, ownerFp: before.ownerFp || patch.ownerFp || null,
-                       lv: Math.max(before.lv, patch.lv || 0), kv: Math.max(before.kv, patch.kv || 0), olv: Math.max(before.olv, patch.olv || 0) };
-        if (next.owner === before.owner && next.ownerFp === before.ownerFp && next.lv === before.lv && next.kv === before.kv && next.olv === before.olv) return;
+                       ...Object.fromEntries(FORWARD.map((k) => [k, Math.max(before[k], patch[k] || 0)])) };
+        if (next.owner === before.owner && next.ownerFp === before.ownerFp && FORWARD.every((k) => next[k] === before[k])) return;
         try {
             const all = JSON.parse(localStorage.getItem(localMemorySlot(me)) || '{}');
             all[shareId] = next;
@@ -225,6 +229,20 @@
         }
         if (!changed) return;
         contacts.__links = all;
+        await saveContacts();
+    }
+
+    // ---- Spaces (js/share-places.js): the same memory, for each space's key version, as __spaces: { [space id]: version }
+
+    async function spaceNotes() {
+        return { ...((await loadContacts()).__spaces || {}) };
+    }
+
+    async function saveSpaceNote(spaceId, version) {
+        const contacts = await loadContacts();
+        const had = Number((contacts.__spaces || {})[spaceId]) || 0;
+        if (!Number.isSafeInteger(version) || version <= had) return;
+        contacts.__spaces = { ...(contacts.__spaces || {}), [spaceId]: version };
         await saveContacts();
     }
 
@@ -345,14 +363,28 @@
         const me = await meFor(share);
         const next = { v: current.v + 1, by: me.id, m: change(current.m.map((e) => [...e])) };
         next.s = await signMsg('boxed-share-list-v1', ...listMsgFields(share, next));
-        return JSON.stringify(next);
+        const json = JSON.stringify(next);
+        // Someone who held the share key no longer does: what's added from now on needs a newer key than today's
+        const keeps = new Map(next.m.map((e) => [e[0], e[1]]));
+        if (current.m.some((e) => e[1] !== 'uploader' && (!keeps.has(e[0]) || keeps.get(e[0]) === 'uploader'))) lostKey.set(json, share.key_version);
+        return json;
     }
+
+    // Signed lists of this browser that took the share key from someone -> the key version they held
+    const lostKey = new Map();
 
     /** After the server took a list this browser signed: nothing older is accepted from now on */
     async function noteSigned(share, listJson) {
         const list = JSON.parse(listJson);
         listCache.delete(share.id);
-        await rememberShare(share.id, list.by === Number(share.owner_id) ? { lv: list.v, olv: list.v } : { lv: list.v });
+        const patch = list.by === Number(share.owner_id) ? { lv: list.v, olv: list.v } : { lv: list.v };
+        if (lostKey.has(listJson)) { patch.mk = Number(lostKey.get(listJson)) + 1; patch.rl = list.v; lostKey.delete(listJson); }
+        await rememberShare(share.id, patch);
+    }
+
+    /** True if someone who held this share's key was taken off by a list seen here, and the key hasn't changed since */
+    async function keyDue(share) {
+        return Number(share.key_version) < (await shareMemory(share.id)).mk;
     }
 
     /**
@@ -410,8 +442,11 @@
         return { ...derived, raw, listVersion: Number(listVersion) };
     }
 
-    // The owner's own copy: AES-GCM under their account secret, tied to the shared item and key version
-    const ownAad = (share, version) => msg('boxed-share-owner-v1', share.owner_id, share.root_type, share.root_id, version);
+    // The owner's own copy: AES-GCM under their account secret, tied to the share, the shared item and the key version
+    // (a2.). Before a new share has an id its first copy is tied to the item only (a1.); shareItem swaps it at once.
+    const ownAad = (share, version) => (share.id
+        ? msg('boxed-share-owner-v2', share.id, share.owner_id, share.root_type, share.root_id, version)
+        : msg('boxed-share-owner-v1', share.owner_id, share.root_type, share.root_id, version));
 
     async function sealOwnCopy(share, version, raw) {
         const identity = window.BoxedKeys.getIdentity();
@@ -420,7 +455,7 @@
         const cipher = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: ownAad(share, version) }, identity.secretKey, raw));
         const out = new Uint8Array(IV_BYTES + cipher.length);
         out.set(iv); out.set(cipher, IV_BYTES);
-        return `a1.${b64(out)}`;
+        return `${share.id ? 'a2' : 'a1'}.${b64(out)}`;
     }
 
     async function openOwnCopy(share, version, sealed) {
@@ -428,7 +463,7 @@
         if (!identity) throw Object.assign(new Error('Files are locked'), { needsKey: true });
         const stored = unb64(String(sealed).slice(3));
         try {
-            return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: stored.subarray(0, IV_BYTES), additionalData: ownAad(share, version) }, identity.secretKey, stored.subarray(IV_BYTES)));
+            return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: stored.subarray(0, IV_BYTES), additionalData: ownAad(String(sealed).startsWith('a1.') ? { ...share, id: 0 } : share, version) }, identity.secretKey, stored.subarray(IV_BYTES)));
         } catch (e) {
             throw untrusted("the owner's copy of a share key doesn't open with this account's secret");
         }
@@ -479,6 +514,17 @@
     // RSA-OAEP labels tie a wrapped file key to its share, key version and file, as the AES grants' additional data does
     const uploadLabel = (shareId, version, fileId) => encoder.encode(`boxed-share-upload-v1:${Number(shareId)}:${Number(version)}:${Number(fileId)}`);
     const ownLabel = (shareId, fileId) => encoder.encode(`boxed-share-own-v1:${Number(shareId)}:${Number(fileId)}`);
+
+    // Anyone can lock a key to an account's public key, so an Uploader's own copy also carries this account's stamp
+    const ownStampLine = async (shareId, fileId, g) => msg('boxed-share-own-v2', Number(shareId), Number(fileId), await sha(g));
+    async function ownCopy(shareId, fileId, fileKey) {
+        const g = await wrapLabelled(window.BoxedKeys.getCurrentUserPublicKey(), fileKey, ownLabel(shareId, fileId));
+        return `${g}.${b64(await crypto.subtle.sign('HMAC', window.BoxedKeys.getIdentity().macKey, await ownStampLine(shareId, fileId, g)))}`;
+    }
+    async function ownStampOk(shareId, fileId, g, stamp) {
+        const identity = window.BoxedKeys.getIdentity();
+        try { return !!identity && !!stamp && await crypto.subtle.verify('HMAC', identity.macKey, unb64(stamp), await ownStampLine(shareId, fileId, g)); } catch (e) { return false; }
+    }
 
     async function wrapLabelled(publicKey, fileKey, label) {
         const raw = new Uint8Array(await crypto.subtle.exportKey('raw', fileKey));
@@ -610,10 +656,11 @@
     }
 
     /** A share key older than one already seen could be one someone who left still holds. Remembers a newer one. */
-    async function checkKeyVersion(share) {
+    async function checkKeyVersion(share, note = true) {
         const memory = await shareMemory(share.id);
         if (share.key_version < memory.kv) throw untrusted('the share key is older than one already seen');
-        if (share.key_version > memory.kv) await rememberShare(share.id, { kv: share.key_version });
+        if (note && share.key_version > memory.kv) await rememberShare(share.id, { kv: share.key_version });
+        return memory;
     }
 
     /** The derived keys for a share version, unwrapping the share key with this account's private key */
@@ -640,6 +687,16 @@
                 if (!wrapped && share && share.placed) throw stalePlacement();
                 if (!wrapped) throw new Error('No key for this share');
                 const isOwner = mineCache.owned.includes(share);
+                const memory = await checkKeyVersion(share, false);
+                // A copy tied only to the item could be from an earlier share of it, whose people still hold that key.
+                // It opens only for a share this account already knew at this version, and is swapped for one tied to it
+                if (isOwner && String(wrapped).startsWith('a1.')) {
+                    if (memory.kv !== Number(version)) throw untrusted("this share's key was never finished. Stop sharing it, then share it again");
+                    const raw = await openOwnCopy(share, Number(version), wrapped);
+                    await api('own_copy', { share: share.id, key_version: Number(version), wrapped_key: await sealOwnCopy(share, Number(version), raw) })
+                        .catch((e) => console.warn('Could not keep the share key:', e.message));
+                    return { ...(await derive(raw)), raw, listVersion: null };
+                }
                 await checkKeyVersion(share);
                 // Placed in this space: the copy the account sealed to it and signed (share-places.js)
                 if (share.placed) {
@@ -648,7 +705,7 @@
                     return { ...(await derive(raw)), raw, listVersion: null };
                 }
                 // The owner's own copy opens with their account secret; anything else must be a letter a keeper signed
-                if (isOwner && String(wrapped).startsWith('a1.')) {
+                if (isOwner && String(wrapped).startsWith('a2.')) {
                     const raw = await openOwnCopy(share, Number(version), wrapped);
                     return { ...(await derive(raw)), raw, listVersion: null };
                 }
@@ -658,6 +715,8 @@
                     return { ...(await derive(raw)), raw, listVersion: null };
                 }
                 const opened = await openLetter(share, Number(version), wrapped, isOwner ? 'owner' : share.role);
+                // Made with a member list from before someone was taken off: whoever it was could have been given it
+                if (isOwner && opened.listVersion < memory.rl) return { ...opened, stale: true };
                 if (isOwner) {
                     // A letter an Editor left the owner becomes the owner's own copy, so it stays openable after they go
                     try { await api('own_copy', { share: share.id, key_version: Number(version), wrapped_key: await sealOwnCopy(share, Number(version), opened.raw) }); }
@@ -723,7 +782,9 @@
             // An Uploader's own copy: wrapped to their own public key, for this file only
             const priv = await privateKeyOrAsk();
             if (!priv) throw Object.assign(new Error('Unlock Boxed to open this.'), { needsKey: true });
-            return unwrapLabelled(priv, wrapped.slice(2), ownLabel(shareId, fileId));
+            const [, g, stamp] = wrapped.split('.');
+            if (!(await ownStampOk(shareId, fileId, g, stamp))) throw untrusted("an own copy of a file key wasn't made by this account");
+            return unwrapLabelled(priv, g, ownLabel(shareId, fileId));
         }
         const { wrapKey } = await keysFor(Number(shareId), Number(version));
         const stored = unb64(wrapped);
@@ -865,9 +926,13 @@
     }
 
     /** A file's contents, decrypted here (as js/pages/photos.js opens a photo), for making its thumbnail */
-    async function decryptedForThumb(fileId, type, shared) {
+    // grants: what may be put in the share: the key the server gives has to be one of them (placesIn), or in a share this
+    // account joined, that share's own copy
+    async function decryptedForThumb(fileId, type, shared, shareId, grants) {
         const data = await (await fetch(`includes/file_upload_handler.php?action=get_file_url&id=${Number(fileId)}&download=false`, { credentials: 'same-origin' })).json();
         if (!data.success || !data.is_encrypted || !window.BoxedChunked || !window.BoxedChunked.isChunked(data.encryption_metadata) || !window.unlockChunkedFileKey) return null;
+        const itsOwn = new RegExp(`^share:${Number(shareId)}:\\d+:${Number(fileId)}:`).test(String(data.key_grant));
+        if (!itsOwn && (shared || !grants || grants.get(Number(fileId)) !== data.key_grant)) return null;
         const key = await window.unlockChunkedFileKey(data.key_grant, Number(fileId), data.key_grant_mac, undefined, undefined, shared);
         if (!key) return null;
         return window.BoxedChunked.decryptToBlob({ getUrl: window.chunkedUrlProvider(Number(fileId), data.url), key, metadata: data.encryption_metadata, type });
@@ -885,14 +950,15 @@
         filling.add(key);
         let made = 0;
         try {
+            // In a share this account joined the files are someone else's; in its own share they're its own
+            const joined = !!mineCache && mineCache.joined.some((s) => s.id === Number(shareId));
+            const grants = joined ? null : new Map((await placesIn(shareId, files.map((f) => f.id))).ok.map((r) => [r.id, r.owner_grant]));
             for (const f of files) {
                 if (made >= limit) break;
                 const type = f.type || (window.BoxedNames && window.BoxedNames.typeForName ? window.BoxedNames.typeForName(f.name || '') : '');
                 if (!isThumbType(type) || Number(f.size) > THUMB_MAKE_MAX) continue;
                 let blob = null;
-                // In a share this account joined the files are someone else's; in its own share they're its own
-                const joined = !!mineCache && mineCache.joined.some((s) => s.id === Number(shareId));
-                try { blob = await decryptedForThumb(f.id, type, joined); } catch (e) { blob = null; }
+                try { blob = await decryptedForThumb(f.id, type, joined, shareId, grants); } catch (e) { blob = null; }
                 if (blob && await saveThumbOf(shareId, f.id, blob)) {
                     made++;
                     if (onEach) onEach(f.id);
@@ -915,10 +981,13 @@
             tried.add(`m${t.file_id}`);
             try { items.push({ file_id: t.file_id, key_version: version, thumb: await sealThumb(id, version, t.file_id, await openThumb(id, t.key_version, t.file_id, t.thumb)) }); } catch (e) { /* made again later */ }
         }
-        if (isOwner) {
-            for (const t of thumbs.own || []) {
-                if (tried.has(`o${t.file_id}`)) continue;
+        const own = isOwner ? (thumbs.own || []).filter((t) => !tried.has(`o${t.file_id}`)) : [];
+        if (own.length) {
+            // Only of files that belong in the share: the thumbnail is the account's own, whatever the server says of it
+            const mayGo = new Set((await placesIn(id, own.map((t) => t.file_id))).ok.map((r) => r.id));
+            for (const t of own) {
                 tried.add(`o${t.file_id}`);
+                if (!mayGo.has(Number(t.file_id))) continue;
                 try { items.push({ file_id: t.file_id, key_version: version, thumb: await sealThumb(id, version, t.file_id, await openOwnGalleryThumb(t.file_id, t.thumb)) }); } catch (e) { /* made again later */ }
             }
         }
@@ -945,6 +1014,39 @@
         })().catch(() => {});
     }
 
+    /**
+     * Which of these files of this account may go into its share by themselves: proven to belong inside it (js/places.js),
+     * or already in it, with a copy of their key under this share's own key. Returns { ok: [rows], proven(id), version(id,
+     * version id), folder(id) } from what the server shows now; nothing in it is taken on the server's word.
+     */
+    async function placesIn(shareId, ids) {
+        const none = { ok: [], proven: () => null, version: async () => null, folder: async () => undefined };
+        const P = window.BoxedPlaces;
+        const list = [...new Set(ids.map(Number))];
+        if (!P) return none;
+        const tree = await P.tree({ share: Number(shareId), files: list });
+        const uid = await P.rootUid('share', shareId, tree.root.root_proof);
+        const chk = await P.check({ type: tree.root.type, id: tree.root.id, uid }, tree.folders);
+        const rows = new Map(tree.files.filter((f) => list.includes(Number(f.id))).map((f) => [Number(f.id), f]));
+        const proven = new Map();
+        const ok = [];
+        for (const [id, row] of rows) {
+            if (await chk.file(row)) { proven.set(id, row); ok.push(row); continue; }
+            if (!row.share_grant || !new RegExp(`^share:${Number(shareId)}:\\d+:${id}:[^o]`).test(row.share_grant)) continue;
+            try { await unwrapGrant(row.share_grant, id); ok.push(row); } catch (e) { /* not under this share's key */ }
+        }
+        return {
+            ok,
+            proven: (id) => proven.get(Number(id)) || null,
+            version: async (id, versionId) => {
+                const row = proven.get(Number(id));
+                const v = row && row.versions.find((x) => Number(x.id) === Number(versionId));
+                return v && await chk.version(row, v) ? v : null;
+            },
+            folder: chk.folder,
+        };
+    }
+
     // ---- Opening and re-sealing names ---------------------------------------------------------------------------
 
     /** Opens a sealed name with whichever key it was sealed with: the account's name key or a share's */
@@ -964,13 +1066,11 @@
     /**
      * Brings a share up to date from the owner's browser: wraps file keys that have no share grant yet and re-seals
      * names with the share's name key. Runs in batches until nothing is left. onProgress(done, remaining).
+     * A key or name only the owner's key opens is shared only if this browser can prove it is this account's own and
+     * belongs in this share (placesIn, BoxedKeys.grantConfirmed), also right after the owner shares the item: what it
+     * can't prove is asked about first (js/place-review.js, from shareItem) and waits otherwise (held).
      */
-    /**
-     * initialKey: the owner has just shared this item on purpose (shareItem made the share now, with a key whose
-     * SHA-256 this is), so what was already in it is shared as it always was, but only while the share's key is that one. Any other run (catch-up, a key change, an Editor's browser) never shares a key
-     * only the owner's key opens unless this browser can confirm it is this account's own (BoxedKeys.grantConfirmed).
-     */
-    async function prepare(shareId, onProgress, { initialKey = null } = {}) {
+    async function prepare(shareId, onProgress, { finishing = false } = {}) {
         const priv = await privateKeyOrAsk();
         if (!priv) throw Object.assign(new Error('Unlock Boxed to share.'), { needsKey: true });
         // Editors and Admins help too; they skip what only the owner's own key can open (files never granted yet)
@@ -984,33 +1084,31 @@
         const confirmed = (row) => window.BoxedKeys && typeof window.BoxedKeys.grantConfirmed === 'function' ? window.BoxedKeys.grantConfirmed(row) : Promise.resolve(false);
         const triedThumbs = new Set();
         const triedVersions = new Set(); // a version that can't be done now isn't asked for again in this run
-        // The owner's first share of an item wraps the files already in it, but only under the key this browser just
-        // made (initialKey: its SHA-256): a share key anyone else holds never gets a file this account can't confirm
-        const firstShareKey = async (id, version) => {
-            if (!initialKey || !isOwner || version !== 1) return false;
-            try { return b64(await crypto.subtle.digest('SHA-256', (await keysFor(id, version)).raw)) === initialKey; } catch (e) { return false; }
-        };
         for (let round = 0; round < 10000; round++) {
-            const todo = await api('pending', null, `&share=${shareId}${initialKey && isOwner ? '&initial=1' : ''}`);
+            const todo = await api('pending', null, `&share=${shareId}`);
             if (onProgress) onProgress(done, todo.remaining);
             const { id, key_version: version } = todo.share;
             if (id !== Number(shareId)) throw untrusted('the server answered for a different share');
+            // Only ever under the key this account's own checked list says is the current one, never an earlier one
+            let current = findShare(id);
+            if (!current || Number(current.key_version) !== Number(version)) { await mine(true); current = findShare(id); }
+            if (!current || Number(current.key_version) !== Number(version)) throw untrusted('the server named a different share key');
+            await checkKeyVersion(current, false);
+            if (!finishing && await keyDue(current)) throw Object.assign(new Error('The share key has to change first.'), { keyDue: true });
+            if ((await keysFor(id, version)).stale) throw untrusted('the share key was made with an old member list');
             // Thumbnails don't hold up sharing: moved to the current key, or sealed from the owner's own, as they come
             const thumbsSaved = await prepareThumbs(id, version, todo, isOwner, triedThumbs).catch(() => 0);
             const versionsTodo = (todo.versions || []).filter((v) => !triedVersions.has(v.id));
-            // The server's own list of unconfirmed ones: a filter only. One this device can vouch for now is stamped and
-            // comes back as ordinary work in the next round
-            let vouched = 0;
+            // The server's own list of ones with no proof: a filter only
             if (isOwner) {
                 for (const h of todo.held || []) {
                     if (triedHeld.has(h.id)) { if (!held.has(h.id)) held.set(h.id, { id: h.id, folderId: h.folder_id }); continue; }
                     triedHeld.add(h.id);
-                    if (await confirmed({ id: h.id, owner_grant: h.owner_grant, grant_mac: null })) vouched++;
-                    else held.set(h.id, { id: h.id, folderId: h.folder_id });
+                    held.set(h.id, { id: h.id, folderId: h.folder_id });
                 }
+                for (const d of todo.held_folders || []) held.set(`d${d}`, { id: Number(d), folder: true, folderId: Number(d) });
             }
             const finish = () => { fillMissingThumbs(id, (todo.thumbs || {}).missing); return { done, held: [...held.values()] }; };
-            if (vouched > 0) continue;
             if (!todo.remaining && !versionsTodo.length) {
                 if (thumbsSaved > 0) continue; // more may be waiting
                 return finish();
@@ -1026,7 +1124,10 @@
             // Someone else's share only gets names already sealed for it, never this account's own names
             const nameOk = (sealed) => isOwner || new RegExp(`^n1\\.[fd]\\.s${id}v\\d+\\.`).test(String(sealed));
             const { nameKey } = await keysFor(id, version);
-            const initial = await firstShareKey(id, version);
+            // Asked once a round, and only if something here needs the owner's own key
+            let places = null;
+            const placed = () => { places = places || placesIn(id, [...todo.files.map((f) => f.id), ...versionsTodo.map((v) => v.file_id)]); return places; };
+            const shareName = (sealed) => new RegExp(`^n1\\.[fd]\\.s${id}v\\d+\\.`).test(String(sealed));
             const keyId = todo.name_key_id;
             const files = [];
             for (const f of todo.files) {
@@ -1042,8 +1143,9 @@
                         if (!isOwner) { if (!f.needs_name || !nameOk(f.encrypted_name)) continue; }
                         else {
                             if (!f.owner_grant) throw new Error('A file in this folder has no key. It may still be uploading.');
-                            // Never a key this account can't confirm is its own (a wrong stamp, say): it waits instead
-                            if (!initial && !(await confirmed({ id: f.id, owner_grant: f.owner_grant, grant_mac: f.grant_mac || null }))) {
+                            // Never one this browser can't prove is its own and belongs here: it waits instead
+                            const row = (await placed()).proven(f.id);
+                            if (!row || row.owner_grant !== f.owner_grant || !(await confirmed({ id: f.id, owner_grant: f.owner_grant, grant_mac: f.grant_mac || null }))) {
                                 held.set(f.id, { id: f.id, folderId: null });
                                 continue;
                             }
@@ -1054,18 +1156,40 @@
                 }
                 if (f.needs_name) {
                     if (!nameOk(f.encrypted_name)) { if (!item.k) continue; files.push(item); continue; }
+                    // The account's own name for a file: only one this browser gave it, for a file that belongs here
+                    if (isOwner && !shareName(f.encrypted_name)) {
+                        const here = await placed();
+                        const known = here.proven(f.id) || (here.ok.some((r) => Number(r.id) === f.id) ? { proof: f.proof, encrypted_name: f.encrypted_name } : null);
+                        if (!known || known.encrypted_name !== f.encrypted_name || !(await window.BoxedPlaces.nameProven('file', known))) {
+                            held.set(f.id, { id: f.id, folderId: null });
+                            if (item.k) files.push(item);
+                            continue;
+                        }
+                    }
                     const opened = await openOrPlain(f.encrypted_name);
                     if (opened.kind && opened.kind !== 'f') throw untrusted("a folder's name was offered for a file");
                     item.name = await window.BoxedNames.seal(nameKey, keyId, 'f', opened.name, opened.type || undefined);
+                    const proof = isOwner && window.BoxedPlaces ? await window.BoxedPlaces.carryName('file', f, item.name) : null;
+                    if (proof) item.proof = proof;
                 }
                 files.push(item);
             }
             const folders = [];
             for (const d of todo.folders) {
                 if (!nameOk(d.encrypted_name)) continue;
+                if (isOwner && !shareName(d.encrypted_name)) {
+                    // Proven to be inside the share, or (a folder someone else made) only renamed here
+                    const p = window.BoxedPlaces ? window.BoxedPlaces.parse(d.proof) : null;
+                    if (!p || !(await window.BoxedPlaces.nameProven('folder', d)) || (p.place !== '' && (await (await placed()).folder(d.id)) === undefined)) {
+                        held.set(`d${d.id}`, { id: d.id, folder: true, folderId: d.id });
+                        continue;
+                    }
+                }
                 const opened = await openOrPlain(d.encrypted_name);
                 if (opened.kind && opened.kind !== 'd') throw untrusted("a file's name was offered for a folder");
-                folders.push({ id: d.id, name: await window.BoxedNames.seal(nameKey, keyId, 'd', opened.name) });
+                const name = await window.BoxedNames.seal(nameKey, keyId, 'd', opened.name);
+                const proof = isOwner && window.BoxedPlaces ? await window.BoxedPlaces.carryName('folder', d, name) : null;
+                folders.push({ id: d.id, name, ...(proof ? { proof } : {}) });
             }
             // Custom role names, opened with the previous key and sealed with this one, like folder names
             const roles = [];
@@ -1083,7 +1207,7 @@
                 let fileKey = null;
                 if (ver.old_grant && oldGrantOk(ver.old_grant, ver.file_id)) { try { fileKey = await unwrapGrant(ver.old_grant, ver.file_id); } catch (e) { fileKey = null; } }
                 if (!fileKey && isOwner && ver.owner_grant && window.BoxedKeys && typeof window.BoxedKeys.versionGrantConfirmed === 'function'
-                    && await window.BoxedKeys.versionGrantConfirmed(ver)) {
+                    && await window.BoxedKeys.versionGrantConfirmed(ver) && ((await (await placed()).version(ver.file_id, ver.id)) || {}).owner_grant === ver.owner_grant) {
                     try { fileKey = await window.BoxedKeys.decryptFileKeyForCurrentUser(priv, ver.owner_grant); } catch (e) { fileKey = null; }
                 }
                 // Anyone but the owner leaves a version with no share grant yet for the owner
@@ -1091,7 +1215,7 @@
             }
             if (!files.length && !folders.length && !versions.length && !roles.length) {
                 // The rest waits for the owner; versions never hold up sharing; held files wait to be checked
-                if (!isOwner || !todo.remaining || todo.files.every((f) => held.has(f.id))) return finish();
+                if (!isOwner || !todo.remaining || (todo.files.every((f) => held.has(f.id)) && todo.folders.every((d) => held.has(`d${d.id}`)))) return finish();
                 throw new Error('Some items could not be prepared.');
             }
             await api('grants', { share: id, files, folders, versions, roles });
@@ -1123,6 +1247,14 @@
         return true;
     }
 
+    /** A new share's first key copy, tied to the share now that it has an id */
+    async function finishOwnCopy(share, rootType, rootId, me, raw) {
+        try {
+            const target = { id: Number(share.id), owner_id: me.id, root_type: rootType, root_id: Number(rootId) };
+            await api('own_copy', { share: target.id, key_version: 1, wrapped_key: await sealOwnCopy(target, 1, raw) });
+        } finally { raw.fill(0); }
+    }
+
     /** Makes a file or folder a share (or finds its existing share), then prepares it. Returns the share. */
     async function shareItem(rootType, rootId, onProgress, kind = 'share') {
         if (!window.BoxedNames.active()) throw new Error('Turn on encrypted names in Settings before sharing.');
@@ -1133,6 +1265,7 @@
         // A first share wraps what's already in the item. The server's "new share" answer alone doesn't decide that:
         // prepare checks the share key it really uses is this one, which no one else has been given
         const freshKey = b64(await crypto.subtle.digest('SHA-256', raw));
+        const made = new Uint8Array(raw);
         let created;
         try {
             const draft = { root_type: rootType, root_id: Number(rootId), owner_id: me.id };
@@ -1152,11 +1285,15 @@
                 created = await api('create', body);
             }
         } finally { raw.fill(0); }
+        if (!created.existing) await finishOwnCopy(created.share, rootType, rootId, me, made);
         await mine(true);
+        if (!created.existing && b64(await crypto.subtle.digest('SHA-256', (await keysFor(created.share.id, 1)).raw)) !== freshKey) throw untrusted("the new share doesn't use the key just made for it");
         // Its key pair, signed now that the share has an id
         await ensureKeyPair(created.share.id);
         await mine(true);
-        await prepare(created.share.id, onProgress, { initialKey: created.existing ? null : freshKey });
+        // What was already in it and can't be proven to belong there is asked about, by name, before anything is shared
+        if (window.BoxedPlaceReview) await window.BoxedPlaceReview.ensure({ share: created.share.id }, { fresh: !created.existing });
+        await prepare(created.share.id, onProgress);
         return { ...created.share, existing: !!created.existing };
     }
 
@@ -1171,7 +1308,7 @@
         let share = (await mine(true)).owned.find((s) => s.id === Number(made.id));
         if (!share || share.root_type !== 'folder' || Number(share.root_id) !== Number(folderId)) throw new Error('Please refresh the page and try again.');
         // A key change someone's leaving started is finished first: a token made with the old key would stop at once
-        if (share.rotate_needed) {
+        if (share.rotate_needed || await keyDue(share)) {
             await rotate(share.id);
             share = (await mine(true)).owned.find((s) => s.id === Number(made.id));
             if (!share) throw new Error('Please refresh the page and try again.');
@@ -1563,6 +1700,11 @@
 
     // ---- Changing the share key -----------------------------------------------------------------------------------
 
+    /** Finishes a key change under way, even if that key has to change again right after */
+    async function finishKeyChange(share, onProgress) {
+        await prepare(share.id, onProgress, { finishing: true });
+    }
+
     /**
      * After someone leaves or is removed: makes a new share key, wraps it for the owner and everyone still in the share
      * (each key checked against the one remembered for them), switches the share to it, then moves every name and
@@ -1578,7 +1720,7 @@
             const isOwner = !!(share && mineCache.owned.includes(share));
             if (!share || !(isOwner || share.role === 'editor' || share.role === 'admin')) throw new Error('Please refresh the page and try again.');
             // A previous change still being finished goes first
-            if (share.prev_key_version !== null && share.prev_key_version !== undefined) await prepare(share.id, onProgress);
+            if (share.prev_key_version !== null && share.prev_key_version !== undefined) await finishKeyChange(share, onProgress);
             peopleCache.delete(share.id);
             const people = await peopleOf(share.id, true);
             // Only people on the owner's signed list get the new key, and only with the keys that list names.
@@ -1604,8 +1746,11 @@
                 continue;
             }
             const raw = crypto.getRandomValues(new Uint8Array(32));
+            const next = share.key_version + 1;
+            let commit;
             try {
                 const derived = await derive(raw);
+                commit = derived.commit;
                 const keyPair = await makeKeyPair(derived, share, share.key_version + 1, list.v);
                 const members = [];
                 for (const m of people.members) {
@@ -1625,18 +1770,24 @@
                     ownerWrapped = await makeLetter(share, share.key_version + 1, { ...owner, user_id: owner.id }, 'owner', raw, derived.commit, list.v);
                 }
                 const fresh = findShare(share.id);
-                await api('rotate', { share: share.id, from_version: fresh.key_version, owner_wrapped_key: ownerWrapped, members, key_pair: keyPair });
+                if (!fresh || fresh.key_version !== share.key_version) continue;
+                const answer = await api('rotate', { share: share.id, from_version: fresh.key_version, owner_wrapped_key: ownerWrapped, members, key_pair: keyPair });
+                if (answer.stopping) return false; // sharing is being stopped: nobody else has any key
             } catch (error) {
                 if (error.status === 409 && attempt < 2) continue; // someone joined or the key moved meanwhile
                 throw error;
             } finally {
                 raw.fill(0);
             }
+            // The server's yes isn't enough: the old key is refused from here on, and the key now in the share must be this one
+            await rememberShare(share.id, { kv: next });
             await mine(true);
+            const changed = findShare(share.id);
+            if (!changed || changed.key_version !== next || (await keysFor(share.id, next)).commit !== commit) throw untrusted("the share key didn't change");
             await prepare(share.id, onProgress);
             return true;
         }
-        return false;
+        throw new Error('The share kept changing. Please try again.');
     }
 
     // ---- Keeping shares up to date --------------------------------------------------------------------------------
@@ -1644,7 +1795,6 @@
     let catchUpTimer = null;
     let catchingUp = false;
 
-    /** The owner's browser fixes anything new in its shares: uploads, new folders, renames and moves */
     /** The owner signs the current member list (without anyone who has since left), ending the chain of Admin lists */
     async function endorseList(share) {
         const list = await verifiedList(share);
@@ -1668,7 +1818,7 @@
         await mine(true);
         const share = mineCache.owned.find((s) => s.id === Number(shareId));
         if (!share || share.state === 'stopping') return { adopted: 0, held: [] };
-        if (share.rotate_needed || (share.prev_key_version !== null && share.prev_key_version !== undefined)) return { adopted: 0, held: [] };
+        if (share.rotate_needed || await keyDue(share) || (share.prev_key_version !== null && share.prev_key_version !== undefined)) return { adopted: 0, held: [] };
         const result = await prepare(share.id);
         if (result.held && result.held.length) heldNotice(share.id, result.held, share.name || null);
         return { adopted: result.done, held: result.held };
@@ -1680,27 +1830,32 @@
     const toldHeld = new Set();
     /**
      * Files in one of this account's shared folders that are waiting for the owner to check them (prepare's held):
-     * one notice per share per visit. Clicking it opens the folder; opening a file asks before opening, and a yes
-     * stamps it so the next catch-up shares it.
+     * one notice per share per visit. Clicking it lists them by name (js/place-review.js); what the owner says yes to is
+     * shared at once.
      */
     function heldNotice(shareId, held, name) {
         const id = Number(shareId);
         if (!Array.isArray(held) || !held.length || toldHeld.has(id)) return;
         toldHeld.add(id);
         const n = held.length;
+        const what = held.every((h) => h.folder) ? 'folder' : held.some((h) => h.folder) ? 'item' : 'file';
         const where = name ? ` in ${name}` : ' in a shared folder';
-        const message = `${n} file${n === 1 ? '' : 's'}${where} ${n === 1 ? 'is' : 'are'} waiting for you to check ${n === 1 ? 'it' : 'them'} before people you share with can see ${n === 1 ? 'it' : 'them'}.`;
+        const message = `${n} ${what}${n === 1 ? '' : 's'}${where} ${n === 1 ? 'is' : 'are'} waiting for you to check ${n === 1 ? 'it' : 'them'} before people you share with can see ${n === 1 ? 'it' : 'them'}.`;
         if (!window.showNotification) return;
         const toast = window.showNotification(message, 'info');
-        const share = mineCache && mineCache.owned.find((s) => s.id === id);
-        const folderId = held.find((h) => h.folderId)?.folderId || (share && share.root_type === 'folder' ? share.root_id : null);
-        if (toast && typeof toast.addEventListener === 'function' && folderId && typeof window.openFolder === 'function') {
+        if (toast && typeof toast.addEventListener === 'function' && window.BoxedPlaceReview) {
             toast.style.cursor = 'pointer';
-            toast.addEventListener('click', () => window.openFolder(folderId, name || ''));
+            toast.addEventListener('click', () => reviewHeld(id).catch((e) => window.showNotification(e.message || 'Something went wrong. Please try again.', 'error')));
         }
+    }
+    async function reviewHeld(shareId) {
+        const answer = await window.BoxedPlaceReview.ensure({ share: Number(shareId) }, { again: true });
+        if (answer.asked) await prepare(shareId);
+        return answer;
     }
     let toldResuming = false;
 
+    /** The owner's browser fixes anything new in its shares: uploads, new folders, renames and moves */
     async function catchUp() {
         if (catchingUp || !privateKey() || !window.BoxedNames.active()) return;
         catchingUp = true;
@@ -1739,7 +1894,8 @@
                 try { await confirmJoiners(share); } catch (e) { console.warn('Could not confirm people who joined by a link:', e.message); }
             }
             for (const share of [...owned, ...keeping]) {
-                const changingKey = share.rotate_needed || (share.prev_key_version !== null && share.prev_key_version !== undefined);
+                const due = share.rotate_needed || await keyDue(share).catch(() => false);
+                const changingKey = due || (share.prev_key_version !== null && share.prev_key_version !== undefined);
                 const mineToRun = owned.includes(share);
                 // A share only API tokens and computers use (token_count) needs new files' keys too
                 if (mineToRun ? (!share.member_count && !share.token_count && !changingKey) : !changingKey) continue;
@@ -1747,7 +1903,7 @@
                 if (mineToRun && emptyPlainShare(share)) continue;
                 try {
                     if (share.member_count || share.token_count || !mineToRun) await ensureKeyPair(share.id).catch(() => {});
-                    if (share.rotate_needed) await rotate(share.id);
+                    if (due) await rotate(share.id);
                     else {
                         const result = await prepare(share.id);
                         if (mineToRun && result && result.held && result.held.length) heldNotice(share.id, result.held, share.name || null);
@@ -1962,6 +2118,9 @@
         for (const m of waiting) {
             const link = links.find((l) => l.id === m.joined_link_id);
             if (!link || link.role !== m.role) continue;
+            // Only a link of the key in use now: whoever was taken off left with an older one, so their old proof is
+            // dead with it. And only while the link still lets people in, or did when they joined
+            if (Number(link.key_version) !== Number(share.key_version) || await keyDue(share)) continue;
             const ctx = inviteCtx(share, link.key_version, link.role);
             let secret = null;
             // Only links this account made: their secret is sealed under its own account secret
@@ -2103,7 +2262,7 @@
                 // Own copy first, so the Uploader always sees what they added
                 const own = await api('uploader_copy', {
                     file_id: fileId,
-                    own_grant: await wrapLabelled(window.BoxedKeys.getCurrentUserPublicKey(), fileKey, ownLabel(share.id, fileId)),
+                    own_grant: await ownCopy(share.id, fileId, fileKey),
                     own_name: await window.BoxedNames.sealForRecipient(me, file.name, typeOf(file)),
                 }).catch((e) => ({ success: e.status === 409, message: e.message }));
                 let saved = null;
@@ -2190,8 +2349,8 @@
         get unsharing() { return Promise.allSettled([...unshareRuns.values()]); },
         uploadInto, uploadTreeInto, createFolderIn, renameIn, trashIn, rotate, checkMemberUpload, checkUploadSigner, isOwnShare, openSharePub, ensureKeyPair, removeMember, vouchShare, changeRole, createTeamFolder, makeTeamFolder, stopSharing, myKeys,
         api, mine, findShare, keysFor, placeShare, nameKeyFor, isShareGrant, unwrapGrant, wrapFileKey, openName, prepare, shareItem, thumbsFor, fillThumbs, isThumbType,
-        fingerprint, safetyCode, checkKey, markVerified, verifiedState, invite, catchUp, scheduleCatchUp, forget, forgetShare, sharePrivateKey, dialogOpened, dialogClosed, heldNotice, adoptWaiting, sealRoleName,
-        ensureTokenShare, tokenLabel, makeInviteLink, readInvite, confirmJoiners, linkNotes, saveLinkNotes,
+        fingerprint, safetyCode, checkKey, markVerified, verifiedState, invite, catchUp, scheduleCatchUp, forget, forgetShare, sharePrivateKey, dialogOpened, dialogClosed, heldNotice, reviewHeld, placesIn, adoptWaiting, sealRoleName,
+        ensureTokenShare, tokenLabel, makeInviteLink, readInvite, confirmJoiners, linkNotes, saveLinkNotes, spaceNotes, saveSpaceNote,
         ROLES: { viewer: 'Viewer', editor: 'Editor', uploader: 'Uploader', admin: 'Admin' },
     };
 })();

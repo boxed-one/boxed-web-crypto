@@ -6,6 +6,10 @@
 //   delivery_key_sealed  = base64(iv 12 ‖ AES-GCM(delivery key, aad "boxed-link-delivery-v1|<link>")) to check proofs
 //   delivery key         = HKDF-SHA256(secret, salt 32 zero bytes, info "boxed-link-delivery-v1|<link>"), 32 bytes
 //   proof (delivery_mac) = base64(HMAC-SHA256(delivery key, "boxed-link-delivery-v1|<owner_grant>"))
+//   owner_key_mac        = base64(HMAC-SHA256(delivery key, "boxed-link-owner-v1|<owner's public key, SPKI base64>"))
+//   seal_mac             = base64(HMAC-SHA256(delivery key, "boxed-link-seal-v1|<seal of a form response>"))
+// The owner's browser makes owner_key_mac; the sender's page checks it before it encrypts anything, so nobody can hand
+// senders another key to encrypt to. The sender's page makes seal_mac; the owner's browser checks it.
 // Only this account's browsers can open either copy; Boxed can't make a proof.
 //
 // Generations. Every "New address" starts a new generation of the link's secret (1, 2, 3, ...).
@@ -117,6 +121,32 @@
         const raw = name === null ? null : await openWith(sealed, DELIVERY + name);
         if (!raw || raw.length !== 32) return null;
         try { return await hmacKey(raw, ['verify']); } catch (error) { return null; }
+    }
+
+    const ownerKeyLine = (publicKey) => enc.encode(`boxed-link-owner-v1|${publicKey}`);
+
+    /** Proves the owner's public key to whoever opens the link's address. secret: the link's own */
+    async function ownerKeyMac(secret, linkId, gen, publicKey) {
+        return toBase64(new Uint8Array(await subtle.sign('HMAC', await deliveryKey(secret, linkId, gen), ownerKeyLine(publicKey))));
+    }
+
+    /** On the sender's page: whether the owner of this link's secret vouched for this public key */
+    async function ownerKeyOk(secret, linkId, gen, publicKey, mac) {
+        try { return typeof mac === 'string' && await subtle.verify('HMAC', await deliveryKey(secret, linkId, gen), fromBase64(mac), ownerKeyLine(publicKey)); } catch (error) { return false; }
+    }
+
+    /**
+     * Whether a form response's seal was proven by someone who had the link's address.
+     * proof: { link_id, gen, delivery_key_sealed, mac }, as js/keys.js checks a file's
+     */
+    async function sealMacOk(proof, seal) {
+        try {
+            if (!proof || typeof proof.mac !== 'string' || typeof seal !== 'string') return false;
+            const seen = await memory(proof.link_id);
+            if (proof.gen < seen.gen || (seen.retired && proof.gen <= seen.gen)) return false;
+            const key = await openDeliveryKey(proof.link_id, proof.delivery_key_sealed, proof.gen);
+            return !!key && await subtle.verify('HMAC', key, fromBase64(proof.mac), enc.encode(`boxed-link-seal-v1|${seal}`));
+        } catch (error) { return false; }
     }
 
     /** The address to send: the upload page, plus "#k=<secret>" when the secret is known */
@@ -242,5 +272,5 @@
         } catch (error) { /* this browser has it; another device learns it when this one next saves */ }
     }
 
-    window.BoxedLinkKeys = { makeSecret, deliveryKey, seal, openSecret, openDeliveryKey, address, memory, remember };
+    window.BoxedLinkKeys = { makeSecret, deliveryKey, seal, openSecret, openDeliveryKey, address, memory, remember, ownerKeyMac, ownerKeyOk, sealMacOk };
 })();

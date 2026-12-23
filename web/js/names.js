@@ -460,7 +460,17 @@
         });
     }
 
-    async function fillRow(row, key, cache) {
+    /**
+     * Tells js/places.js which name this page shows for one of the account's items: a move or an upload is then only
+     * vouched for if it is the item the person saw. Rows about something else (a notice, a link) aren't items.
+     */
+    function noteShown(row, opened) {
+        if (!window.BoxedPlaces || !opened || !(Number(row.id) > 0) || !['f', 'd'].includes(opened.kind)) return;
+        if (['message', 'description', 'sealed_entry', 'related_entity_id', 'link_id', 'share_id', 'entity_type', 'version_id'].some((k) => k in row)) return;
+        window.BoxedPlaces.seen(opened.kind === 'd' ? 'folder' : 'file', row.id, opened.name);
+    }
+
+    async function fillRow(row, key, cache, quiet = false) {
         const openOne = async (sealed) => {
             if (!cache.has(sealed)) {
                 let opening;
@@ -491,6 +501,8 @@
             const opened = await openOne(row.encrypted_name);
             values.name = opened ? opened.name : unopened(row.encrypted_name);
             row.name = values.name;
+            if (quiet) row.unopened = !opened;
+            else noteShown(row, opened);
             if (!opened || opened.kind === 'f') {
                 row.original_name = values.name;
                 if ('file_name' in row) row.file_name = values.name;
@@ -519,7 +531,7 @@
         if (values.name || values.detail) fillSentence(row, values);
     }
 
-    async function fillNames(data) {
+    async function fillNames(data, { quiet = false } = {}) {
         const rows = [];
         collect(data, rows);
         if (!rows.length) return false;
@@ -556,7 +568,7 @@
         const needsKey = rows.some((row) => SEALED_FIELDS.some((field) => isSealed(row[field]) && !row[field].includes('~')));
         const key = needsKey ? await nameKey() : null;
         const cache = new Map();
-        await Promise.all(rows.map((row) => fillRow(row, key, cache)));
+        await Promise.all(rows.map((row) => fillRow(row, key, cache, quiet)));
         return true;
     }
 
@@ -578,7 +590,8 @@
     if (originalFetch && typeof location !== 'undefined') {
         window.fetch = async function (input, init) {
             const response = await originalFetch(input, init);
-            if (!isOurServer(input)) return response;
+            // quiet=1: js/places.js checking items, which shows nobody their names
+            if (!isOurServer(input) || /[?&]quiet=1(&|$)/.test(String(input))) return response;
             try {
                 return await filledResponse(response);
             } catch (error) {

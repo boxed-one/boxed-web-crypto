@@ -513,6 +513,33 @@
         }
     }
 
+    /**
+     * The stamps in js/places.js: an HMAC under the account's own MAC key over one of its four kinds of statement, each
+     * with its own label. The parts are ids, letters and hex only, so one statement can't be read as another.
+     */
+    async function placeMac(kind, parts) {
+        if (!currentIdentity || !['key', 'place', 'name', 'root'].includes(kind) || !parts.every((p) => /^[A-Za-z0-9]*$/.test(String(p)))) return null;
+        return arrayBufferToBase64(await subtle.sign('HMAC', currentIdentity.macKey, enc.encode(`boxed-${kind}-v2|${parts.join('|')}`)));
+    }
+
+    /**
+     * The stamp on the owner's own copy of a download link's key: this account made it, for this file's link. Only a
+     * key with a good stamp is used to lock other keys with (a note's pictures), so the server can't hand over its own.
+     */
+    async function linkKeyMac(fileId, sealedKey) {
+        if (!currentIdentity || typeof sealedKey !== 'string') return null;
+        return arrayBufferToBase64(await subtle.sign('HMAC', currentIdentity.macKey, enc.encode(`boxed-link-key-v1|${Number(fileId)}|${sealedKey}`)));
+    }
+
+    async function linkKeyMacOk(fileId, sealedKey, mac) {
+        try {
+            return !!currentIdentity && typeof sealedKey === 'string' && typeof mac === 'string'
+                && await subtle.verify('HMAC', currentIdentity.macKey, base64ToArrayBuffer(mac), enc.encode(`boxed-link-key-v1|${Number(fileId)}|${sealedKey}`));
+        } catch (error) {
+            return false;
+        }
+    }
+
     async function grantMac(grant) {
         if (!currentIdentity || typeof grant !== 'string') return null;
         const mac = await subtle.sign('HMAC', currentIdentity.macKey, enc.encode(`boxed-own-grant-v1|${grant}`));
@@ -700,6 +727,13 @@
             await postGrants('confirm', { kind: 'file', items: [{ id, mac, grant_hash: await grantHash(row.owner_grant) }] });
             return true;
         } catch (e) { return false; }
+    }
+
+    /** Stamps keys the person has just said yes to (js/place-review.js): [{id, grant}] */
+    async function stampGrants(kind, rows) {
+        const items = [];
+        for (const r of rows) items.push({ id: Number(r.id), mac: await grantMac(r.grant), grant_hash: await grantHash(r.grant) });
+        if (items.length) await postGrants('confirm', { kind, items });
     }
 
     /** The same for an older version's key: only its stamp counts (versions never hold anything up) */
@@ -1389,25 +1423,17 @@
         },
 
         /**
-         * The lock screen, with the encryption password. The server can't check it, so this browser opens the key and
-         * signs the server's challenge with the signing key derived from it. The keys are loaded either way, so if the
-         * session has to be unlocked with the login password instead ({ fallback }), the files are already open.
-         * Returns { unlocked } or { wrongPassword } or { fallback, message } or { loggedOut, message }.
+         * The lock screen, with a passkey (js/passkey-unlock.js): options.pkcs8 is the key it opened. This browser signs
+         * the server's challenge with the signing key derived from it. The keys are loaded either way, so if the session
+         * has to be unlocked with the login password instead ({ fallback }), the files are already open.
+         * The encryption password isn't a way in here: the server gives a locked session no key to try it on.
+         * Returns { unlocked } or { fallback, message } or { loggedOut, message }.
          */
-        // options.pkcs8: the key a passkey opened (js/passkey-unlock.js) instead of the password
-        async unlockLockedSession(password, options = {}) {
+        async unlockLockedSession(options) {
             const data = await (await fetch('includes/keys_api.php?action=key_challenge&unlock=1', { credentials: 'same-origin' })).json();
             if (!data.success || !data.bundle) return { fallback: true, message: data.message || 'Please try again in a few minutes.' };
             const b = data.bundle;
-            let pkcs8;
-            if (options.pkcs8) pkcs8 = new Uint8Array(options.pkcs8).slice().buffer;
-            else try {
-                const extractable = await decryptPrivateKeyFromStorage(password, b.encrypted_private_key, b.kdf_salt, b.kdf_iv,
-                    { name: b.kdf_name, hash: b.kdf_hash, iterations: b.kdf_iterations }, true);
-                pkcs8 = await subtle.exportKey('pkcs8', extractable);
-            } catch (error) {
-                return { wrongPassword: true };
-            }
+            const pkcs8 = new Uint8Array(options.pkcs8).slice().buffer;
             try {
                 currentUserPublicKey = await verifiedPublicKey(pkcs8, b.public_key);
                 currentUserPrivateKey = await subtle.importKey('pkcs8', pkcs8, USER_KEY_PAIR_ALG, false, ['decrypt']);
@@ -1432,7 +1458,6 @@
                         return { unlocked: true };
                     }
                     stayRemember(pkcs8);
-                    if (!options.pkcs8) afterPasswordUnlock().catch(() => {});
                     return { unlocked: true };
                 }
                 return result.logged_out ? { loggedOut: true, message: result.message } : { fallback: true, message: result.message };
@@ -1776,11 +1801,15 @@
         // The only way to the contents of a file that isn't encrypted: asks first
         plainFileUrl,
         grantMac,
+        linkKeyMac,
+        linkKeyMacOk,
+        placeMac,
         documentMac,
         confirmOwnGrants,
         confirmShareGrants,
         grantConfirmed,
         versionGrantConfirmed,
+        stampGrants,
         confirmLinkGrants,
         // One file or version as it's opened: { ok, linkTitle } (the grant dialog asks only when ok is false)
         vouchNow,

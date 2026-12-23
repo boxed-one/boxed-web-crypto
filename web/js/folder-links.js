@@ -3,8 +3,9 @@
  *
  * Making a link: the owner's browser lists the folder (names opened here), makes a random link key, seals every
  * folder and file with it (js/folder-link-keys.js) and sends them in batches of 200 to a draft that visitors can't
- * open, then finishes it. Left out, and listed for the owner: files whose key this browser can't vouch for
- * (BoxedKeys.grantConfirmed, the same check as sharing) and items whose names can't be opened (with what's inside).
+ * open, then finishes it. Left out, and listed for the owner: what this browser can't prove belongs in the folder
+ * (js/places.js, after asking with js/place-review.js) and items whose names can't be opened (with what's inside).
+ * What the link is of, and whether later additions go in by themselves, is signed by the owner's browser (root_proof).
  * The owner keeps a copy of the link key sealed with the account's name key, which the server never has, and bound
  * to the folder, so the server can't swap in a key of its own for later additions.
  */
@@ -41,7 +42,7 @@
     const data = await response.json().catch(() => null);
     if (!data || !data.success) throw new Error((data && data.message) || 'Could not read this folder. Please try again.');
     if (data.too_many) throw new Error(tooMany(data.counts) || 'This folder is too big for one link.');
-    if (names && typeof names.fillNames === 'function') await names.fillNames(data);
+    if (names && typeof names.fillNames === 'function') await names.fillNames(data, { quiet: true });
     return data;
   }
 
@@ -88,36 +89,49 @@
 
   /**
    * Which items can go in the link, from a tree: folders whose names open (and every folder above them does), and
-   * files in those whose names open and whose key this browser vouches for. leftOut lists the rest.
+   * files in those whose names open and that are proven to belong there. leftOut lists the rest. uid: the linked
+   * folder's, from the link's own signed root (rootOf).
    */
-  async function choose(data) {
+  async function choose(data, uid) {
+    const chk = await window.BoxedPlaces.check({ type: 'folder', id: Number(data.folder_id), uid }, data.folders);
     const folders = new Map(data.folders.map((f) => [Number(f.id), f]));
     const ok = new Map();
     const leftOut = { unconfirmed: [], locked: [] };
-    const usable = (id) => {
+    const usable = async (id) => {
       if (ok.has(id)) return ok.get(id);
       const f = folders.get(id);
-      let good = !!f && !lockedName(f);
-      if (good && f.parent_id !== null) good = usable(Number(f.parent_id));
+      let good = !!f && !lockedName(f) && (await chk.folder(id)) !== undefined;
+      if (good && f.parent_id !== null) good = await usable(Number(f.parent_id));
       ok.set(id, good);
       return good;
     };
     for (const f of data.folders) {
       const id = Number(f.id);
       if (lockedName(f)) leftOut.locked.push(`d${id}`);
-      usable(id);
+      await usable(id);
     }
     const files = [];
     for (const f of data.files) {
-      if (!usable(Number(f.folder_id))) continue;
+      const folder = folders.get(Number(f.folder_id));
+      if (!(await usable(Number(f.folder_id)))) { if (folder && !lockedName(folder)) leftOut.unconfirmed.push(Number(f.id)); continue; }
       if (lockedName(f)) { leftOut.locked.push(`f${f.id}`); continue; }
-      if (!f.owner_grant || !(await window.BoxedKeys.grantConfirmed({ id: f.id, owner_grant: f.owner_grant, grant_mac: f.grant_mac }))) {
+      if (!f.owner_grant || !(await chk.file(f)) || !(await window.BoxedKeys.grantConfirmed({ id: f.id, owner_grant: f.owner_grant, grant_mac: f.grant_mac }))) {
         leftOut.unconfirmed.push(Number(f.id));
         continue;
       }
       files.push(f);
     }
     return { folders: data.folders.filter((f) => ok.get(Number(f.id))), files, leftOut };
+  }
+
+  /** The linked folder's uid, if the owner's browser signed it for this link as it is set now; null otherwise */
+  const rootOf = (linkId, data) => window.BoxedPlaces.rootUid('link', Number(linkId), data.root_proof, data.mode);
+
+  /** Asks about what can't be proven to belong in the link (only: just these ids), then reads the folder again */
+  async function checked(linkId, mode, options) {
+    await window.BoxedPlaceReview.ensure({ link: Number(linkId), mode }, options);
+    const data = await tree(`link_id=${Number(linkId)}`);
+    return { data, chosen: await choose(data, await rootOf(linkId, data)) };
   }
 
   /** One item as the server takes it: sealed with the link key, a file's key locked with it */
@@ -169,13 +183,17 @@
    * A failure part way leaves a draft, which finishDraft completes (or the daily cleanup removes after a day).
    */
   async function create(folderId, options, onProgress) {
-    const data = await tree(`folder_id=${Number(folderId)}`);
-    const chosen = await choose(data);
+    await tree(`folder_id=${Number(folderId)}`); // refuses a folder that's too big before anything is made
     const { raw, key } = await K().makeLinkKey();
     try {
       const made = await call('create', { ...(options || {}), folder_id: Number(folderId) });
       const linkId = Number(made.link_id);
       await call('bind', { link_id: linkId, owner_key: await sealForOwner(linkId, folderId, raw) });
+      const { chosen } = await checked(linkId, (options && options.mode) || 'ask', { fresh: true });
+      if (!chosen.folders.length) {
+        await call('revoke', { link_id: linkId });
+        throw new Error('No link was made, because the folder was left out.');
+      }
       const count = await send(linkId, key, rowsOf(chosen), 0, onProgress);
       await call('finish', { link_id: linkId, count });
       return { linkId, url: linkUrl(made.token, raw), leftOut: chosen.leftOut };
@@ -196,7 +214,7 @@
     const { data, raw, key } = await linkKeyFor(linkId);
     try {
       const held = new Set(data.held);
-      const chosen = await choose(data);
+      const { chosen } = await checked(linkId, data.mode, { again: true });
       const rows = rowsOf(chosen).filter((r) => !held.has(r.id));
       const count = await send(Number(linkId), key, rows, held.size, onProgress);
       await call('finish', { link_id: Number(linkId), count });
@@ -214,9 +232,11 @@
     const { data, raw, key } = await linkKeyFor(linkId);
     try {
       const wanted = new Set(ids.map(String));
-      const chosen = await choose(data);
-      let rows = rowsOf(chosen).filter((r) => wanted.has(r.id));
       const automatic = !!(options && options.automatic);
+      // Nothing goes in by itself unless the owner's browser signed that this link adds automatically
+      if (automatic && (data.mode !== 'auto' || !(await rootOf(linkId, data)))) return { added: [], leftOut: { unconfirmed: [], locked: [] } };
+      const chosen = automatic ? await choose(data, await rootOf(linkId, data)) : (await checked(linkId, data.mode, { again: true, only: wanted })).chosen;
+      let rows = rowsOf(chosen).filter((r) => wanted.has(r.id));
       if (automatic) {
         for (const r of rows) if (r.row.link_item && !(await sameName(linkId, key, r))) r.row.others = true;
         rows = automaticRows(data, rows);
@@ -285,6 +305,14 @@
     return out;
   }
 
+  /** Changes what happens when something is added. Signed here, so the server can't turn on adding automatically. */
+  async function setMode(linkId, mode) {
+    const data = await tree(`link_id=${Number(linkId)}`);
+    const uid = await rootOf(linkId, data);
+    await call('update', { link_id: Number(linkId), mode, root_proof: uid ? await window.BoxedPlaces.rootProof('link', Number(linkId), uid, mode) : null });
+    if (!uid && mode === 'auto') await window.BoxedPlaceReview.ensure({ link: Number(linkId), mode }, { again: true, root: true });
+  }
+
   /** Leave out ['f12', 'd5'] from a link: they aren't added or asked about again */
   async function leaveOut(linkId, ids) {
     const items = ids.map((id) => ({ kind: String(id)[0] === 'f' ? 'file' : 'folder', id: Number(String(id).slice(1)) }));
@@ -327,20 +355,22 @@
 
   /**
    * After this browser uploads into a folder: for each link over it, adds automatically or asks
-   * ask({text, actions: ['add', 'not_now']}) → 'add' | 'not_now'. Only files the owner added are offered,
-   * with new folders whoever made them, or a file in one would be in the link where visitors can't see it.
+   * ask({text, actions: ['add', 'not_now']}) → 'add' | 'not_now'. Only the files this tab uploaded (ids) are offered,
+   * by name, with new folders, or a file in one would be in the link where visitors can't see it.
    */
-  async function afterUpload(folderId, ask, seen) {
+  async function afterUpload(folderId, ask, seen, uploaded) {
     for (const l of await covering(folderId)) {
       if (seen) { if (seen.has(l.link_id)) continue; seen.add(l.link_id); }
       if (l.mode === 'auto') { await catchUpLink(l.link_id); continue; }
       if (l.mode !== 'ask') continue;
       const r = await review(l.link_id);
-      const ids = [...r.new, ...r.changed].filter((i) => i.kind === 'folder' || !i.others).map((i) => i.id);
-      if (!ids.length) continue;
-      const n = r.counts.new + r.counts.changed;
+      const mine = [...r.new, ...r.changed].filter((i) => i.kind === 'file' && uploaded && uploaded.has(Number(i.id.slice(1))));
+      if (!mine.length) continue;
+      const ids = [...mine, ...r.new.filter((i) => i.kind === 'folder')].map((i) => i.id);
+      const n = mine.length;
+      const names = mine.slice(0, 3).map((i) => `“${i.name}”`).join(', ') + (n > 3 ? ` and ${(n - 3).toLocaleString()} more` : '');
       const answer = await (ask || askBar)({
-        text: `This folder has a download link. Add ${n === 1 ? 'this file' : `these ${n.toLocaleString()} items`} to it, so people with the link get ${n === 1 ? 'it' : 'them'}?`,
+        text: `This folder has a download link. Add ${names} to it, so people with the link get ${n === 1 ? 'it' : 'them'}?`,
         actions: ['add', 'not_now'],
       });
       if (answer === 'add') await addItems(l.link_id, ids);
@@ -438,7 +468,7 @@
     changed();
   }
 
-  window.BoxedFolderLinks = { create, finishDraft, addItems, review, leaveOut, autoAdd, afterUpload, afterSave, urlFor, call, load, linkFor, hasLink, remember, forget, MAX_FILES, MAX_FOLDERS };
+  window.BoxedFolderLinks = { create, finishDraft, addItems, review, leaveOut, autoAdd, afterUpload, afterSave, setMode, urlFor, call, load, linkFor, hasLink, remember, forget, MAX_FILES, MAX_FOLDERS };
 
   /**
    * Watches this tab's finished uploads (js/direct-upload.js, Notes, the document editor: all finish through
@@ -448,13 +478,14 @@
   function watchUploads() {
     const before = window.fetch;
     if (typeof before !== 'function') return;
-    const folders = new Set();
+    const folders = new Map(); // folder id -> ids of the files this tab just put there
     let timer = null;
     const flush = async () => {
       const list = [...folders];
+      const ids = new Set(list.flatMap(([, files]) => [...files]));
       folders.clear();
       const seen = new Set();
-      for (const f of list) await afterUpload(f, null, seen).catch(() => {});
+      for (const [f] of list) await afterUpload(f, null, seen, ids).catch(() => {});
     };
     window.fetch = async function (input, init) {
       const response = await before.apply(this, arguments);
@@ -471,7 +502,11 @@
               const item = r && r.success && r.item;
               if (!item || item.folder_id === null || item.folder_id === undefined) return;
               if (sent[i] && sent[i].replaces_file_id) afterSave(item.id, item.folder_id).catch(() => {});
-              else folders.add(Number(item.folder_id));
+              else {
+                const at = Number(item.folder_id);
+                if (!folders.has(at)) folders.set(at, new Set());
+                folders.get(at).add(Number(item.id));
+              }
             });
             if (folders.size) { clearTimeout(timer); timer = setTimeout(flush, 2500); }
           }).catch(() => {});

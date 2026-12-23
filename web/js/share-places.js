@@ -64,18 +64,29 @@
     const pinLine = (account, space, s) => line('boxed-space-pin-v1', account, space, s.key_version, s.public_key, s.signing_public_key);
     const backLine = (account, a) => line('boxed-space-backpin-v1', account, a.public_key, a.signing_public_key);
 
-    // The highest key version this browser has seen for each of the account's spaces: a pin for an older one (a key
-    // replaced after a lost device) is refused even if the server brings it back
-    const SEEN = 'boxed-space-key-versions';
-    function seen(account, space) {
-        try { return Number(((JSON.parse(localStorage.getItem(SEEN) || '{}') || {})[account] || {})[space]) || 0; } catch (e) { return 0; }
+    // The oldest key version still good for each of the account's spaces: a pin for one replaced since (a lost device)
+    // is refused even if the server brings it back. Raised when a pin is checked and when a space gets a new key
+    // (js/spaces.js), kept in this browser and, sealed, with the account (js/shares.js), and only moves forward.
+    const SEEN = 'boxed-space-key-versions-v2';
+    function seenHere(space) {
+        try { return Number((JSON.parse(localStorage.getItem(SEEN) || '{}') || {})[space]) || 0; } catch (e) { return 0; }
     }
-    function see(account, space, version) {
+    function seeHere(space, version) {
         try {
             const all = JSON.parse(localStorage.getItem(SEEN) || '{}') || {};
-            all[account] = { ...(all[account] || {}), [space]: Math.max(Number(version) || 0, seen(account, space)) };
+            all[space] = Math.max(Number(version) || 0, seenHere(space));
             localStorage.setItem(SEEN, JSON.stringify(all));
-        } catch (e) { /* no storage: only this check is lost */ }
+        } catch (e) { /* no storage: the account's copy still has it */ }
+    }
+    /** In the default space: the least key version a space may have. Tells the account's copy what this browser learned. */
+    async function seen(space) {
+        const local = seenHere(space);
+        const shares = window.BoxedShares;
+        if (!shares || !shares.spaceNotes) return local;
+        const synced = Number((await shares.spaceNotes())[space]) || 0;
+        if (local > synced) await shares.saveSpaceNote(space, local);
+        else seeHere(space, synced);
+        return Math.max(local, synced);
     }
 
     async function pinFor(spaceId) {
@@ -92,8 +103,9 @@
         const { r, s, account } = await pinFor(spaceId);
         if (!r.pin) throw needsTrust();
         if (!(await macOk(identity().macKey, r.pin.pin, pinLine(account, Number(spaceId), s)))) throw untrusted("the space's key doesn't match its pin");
-        if (Number(s.key_version) < seen(account, spaceId)) throw untrusted("the space's key is older than one already seen");
-        see(account, spaceId, s.key_version);
+        const least = await seen(Number(spaceId));
+        if (Number(s.key_version) < least) throw untrusted("the space's key is older than one already seen");
+        if (Number(s.key_version) > least) { seeHere(Number(spaceId), s.key_version); await seen(Number(spaceId)); }
         return { publicKey: s.public_key, signingPublic: s.signing_public_key, keyVersion: Number(s.key_version), account };
     }
 
@@ -106,6 +118,7 @@
         try { return await checkedSpaceKey(spaceId); } catch (error) { if (!error.needsTrust) throw error; }
         if (!password && !pkcs8) throw needsTrust();
         const { s, account } = await pinFor(spaceId);
+        if (Number(s.key_version) < await seen(Number(spaceId))) throw untrusted("the space's key is older than one already seen");
         const mine = identity();
         const keys = await window.BoxedKeys.apiTokenKeys(password, { space: Number(spaceId), ...(pkcs8 ? { pkcs8 } : {}) });
         try {
@@ -231,5 +244,7 @@
     async function unplace(shareId) { return api('unplace', { share: Number(shareId) }); }
 
     window.BoxedSharePlaces = Object.freeze({ trustSpace, checkedSpaceKey, accountHere, placeCopy, openPlaceCopy, place, unplace, signDelegation, delegationOk,
+        /** After a space got a new key: anything older is refused from now on */
+        spaceKeyReplaced(space, was) { seeHere(Number(space), Math.max(Number(was) || 0, seenHere(Number(space))) + 1); },
         _reset() { accountPromise = null; } });
 })();

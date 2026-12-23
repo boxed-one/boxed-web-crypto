@@ -2,6 +2,16 @@
 
 Security-relevant changes to the code in this repository, newest first. Each release has a tag like `web-YYYY.MM.DD` and a signed manifest on its GitHub release. Changes that don't touch security (layout, wording, colours) aren't listed. Dates are written YYYY-MM-DD. Each release links its signed manifest (`manifest.txt` and `manifest.txt.sig` on the GitHub release for its tag). The manifest covers every file, so `sh verify.sh` shows any change.
 
+## web-2026.12.23.2 (2026-12-23)
+
+- New `web/js/places.js` and `web/js/place-review.js`: **place proofs**. Your browser stamps, with your account's own secret, which file key, name and folder go with each file, folder and version. Shares and folder links take in by themselves only what is proven all the way up to the item you shared. Anything else is listed by name and waits for your yes. Before, a server that moved a private file into a shared folder could have had your browser share it.
+- `web/js/shares.js`: the owner's copy of a share's key is tied to that one share. An older copy opens only for a share your account already knew at that key version, and is then replaced.
+- `web/js/keys.js`, `web/js/link-keys.js`: the owner's copy of a download link's key carries your account's stamp. A note's pictures are added to a link only if the link's key has it, so a key made up by the server is refused.
+- `web/js/inbox-link-secret.js`: the owner's key on a request link is proven to senders by the secret in the link's address.
+- `web/js/device-seal.js`: approving a computer shows 8 words to compare instead of 4.
+- `web/js/inactivity-lock.js`: a locked browser is no longer sent your password-locked key. After your PIN or login password, it asks for your encryption password.
+- Command line and JavaScript SDK 1.15.0 and Python SDK 1.13.0 make and check the same proofs. Older versions can't open the new share key copies.
+
 ## web-2026.12.23.1 (2026-12-23)
 
 - Locking Boxed in one tab now locks every open tab of that browser at once.

@@ -475,7 +475,7 @@ class InactivityLock {
         this.clearCryptoKeys();
 
         // Out of sight before the server is asked: just after waking up, the network can take a while. The lock screen
-        // also unlocks with the encryption password, with or without a PIN (a PIN is set in Settings).
+        // also unlocks with the login password, with or without a PIN (a PIN is set in Settings).
         this.clearPageForLock();
         this.showLockScreen();
         await this.confirmLock();
@@ -499,7 +499,13 @@ class InactivityLock {
         this.setLockPending(false);
         // A page that opened locked has nothing to drop. A folder download is paused, waiting to carry on after
         // unlocking, so that page stays: everything it showed is gone or hidden, and comes back after unlocking.
-        if (window.bxStartLocked || (window.BoxedBulkDownload && window.BoxedBulkDownload.isBusy())) return;
+        if (window.bxStartLocked) return;
+        if (window.BoxedBulkDownload && window.BoxedBulkDownload.isBusy()) {
+            // This page can stay locked for hours, so an open document, text file or comments panel closes now instead
+            // of waiting hidden underneath. One with something unsaved stays, or the lock would lose it.
+            document.dispatchEvent(new CustomEvent('boxed:locked'));
+            return;
+        }
         // Reload the page so everything is in a clean state; init() shows the lock screen on top. The browser may ask
         // first if something isn't saved; if the person stays, this lock screen stays too.
         location.reload();
@@ -616,7 +622,7 @@ class InactivityLock {
                     <p id="pin-error" class="text-red-500 text-sm mb-4 h-5 mt-4"></p>
                     <button id="unlock-btn" class="w-full bg-orange-500 text-white font-bold py-3 rounded-lg hover:bg-orange-600 transition-colors">Unlock</button>
                     <div class="mt-4">
-                        <a href="#" id="unlock-with-password" class="text-sm text-gray-500 hover:text-gray-700">Unlock with encryption password</a>
+                        <a href="#" id="unlock-with-password" class="text-sm text-gray-500 hover:text-gray-700">Unlock with login password</a>
                     </div>
                     <div class="mt-2">
                         <a href="#" id="lock-logout" class="text-xs text-gray-400 hover:text-gray-600">Log out instead</a>
@@ -627,17 +633,14 @@ class InactivityLock {
 
         document.body.insertAdjacentHTML('beforeend', lockScreenHTML);
         this.setupLockScreenEvents();
-        // Which unlock comes first: the password unlocks the session and the files in one go, so it's first unless
-        // this browser holds a Stay Unlocked copy, in which case the PIN brings the files back too and is first.
+        // Which unlock comes first: the PIN when one is set, as it's the shortest. A passkey opens the files too, so the
+        // view with its button takes over when there is one, unless the person has already started on the PIN.
         this.pinViewHTML = document.querySelector('#lock-screen-overlay > div').innerHTML;
-        this.showPasswordUnlock();
-        if (this.settings.is_pin_set && window.BoxedKeys && typeof window.BoxedKeys.hasRememberedCopy === 'function') {
-            window.BoxedKeys.hasRememberedCopy().then((has) => {
-                const input = document.getElementById('password-unlock-input');
-                // Not if the person has already started typing the password
-                if (has && this.isLocked && input && !input.value) this.showPinUnlock();
-            }).catch(() => {});
-        }
+        if (!this.settings.is_pin_set) { this.showPasswordUnlock(); return; }
+        if (window.BoxedPasskeyUnlock) window.BoxedPasskeyUnlock.offered(0).then((yes) => {
+            const field = document.getElementById('pin-field');
+            if (yes && this.isLocked && field && !field.value) this.showPasswordUnlock();
+        }).catch(() => {});
     }
     
     setupLockScreenEvents() {
@@ -851,34 +854,25 @@ class InactivityLock {
         if (firstPin) firstPin.focus();
     }
 
-    showPasswordUnlock(useLogin = false) {
+    showPasswordUnlock() {
         const container = document.querySelector('#lock-screen-overlay > div');
-        // The encryption password opens the files here and proves it to the server without being sent
-        // The login password, which the server checks, is the way in when that can't
-        // work: a browser without Ed25519, or an account whose signing key isn't published yet.
-        const canUseKey = !!(window.BoxedKeys && typeof window.BoxedKeys.unlockLockedSession === 'function');
-        const loginMode = useLogin || !canUseKey;
-        const which = loginMode ? 'login password' : 'encryption password';
+        // The login password or the PIN, which the server checks and counts. Only then does it give this browser the
+        // locked key again, and the files ask for the encryption password (or a passkey or Stay Unlocked opens them).
         container.innerHTML = `
             <form id="password-unlock-form" novalidate>
             <i class="fas fa-lock text-5xl text-orange-500 mb-4"></i>
             <h2 class="text-2xl font-bold text-gray-800 mb-2">Boxed is locked</h2>
-            <p class="text-gray-600 mb-6">${loginMode
-                ? 'Enter your login password to unlock this session. Your files may then ask for your encryption password.'
-                : 'Enter your encryption password to unlock this session and your files. It never leaves this browser.'}</p>
-            ${loginMode ? '' : `<div id="passkey-unlock-wrap" class="bx-pk-unlock-row" hidden>
+            <p class="text-gray-600 mb-6">Enter your login password to unlock this session. Your files may then ask for your encryption password.</p>
+            <div id="passkey-unlock-wrap" class="bx-pk-unlock-row" hidden>
                 <button type="button" id="passkey-unlock-btn" class="bx-pk-unlock-btn"><i class="fa-solid fa-fingerprint" aria-hidden="true"></i> Unlock with passkey</button>
-                <p class="bx-pk-unlock-or">or use your encryption password</p></div>`}
+                <p class="bx-pk-unlock-or">or use your login password</p></div>
             <input type="email" autocomplete="username" class="hidden" tabindex="-1" aria-hidden="true" value="${window.bxEscapeHtml ? window.bxEscapeHtml(window.boxedUserEmail || '') : ''}">
-            <input type="password" id="password-unlock-input" autocomplete="${loginMode ? 'current-password' : 'off'}" class="w-full px-3 py-2 border border-gray-300 rounded-lg mb-4" placeholder="Your ${which}">
+            <input type="password" id="password-unlock-input" autocomplete="current-password" class="w-full px-3 py-2 border border-gray-300 rounded-lg mb-4" placeholder="Your login password">
             <p id="password-error" class="text-red-500 text-sm mb-4 h-5"></p>
             <button type="submit" id="password-unlock-btn" class="w-full bg-orange-500 text-white font-bold py-3 rounded-lg hover:bg-orange-600 transition-colors">Unlock</button>
             </form>
             <div class="mt-4 ${this.settings.is_pin_set ? '' : 'hidden'}">
                 <a href="#" id="unlock-with-pin" class="text-sm text-gray-500 hover:text-gray-700">Unlock with PIN instead</a>
-            </div>
-            <div class="mt-2 ${canUseKey ? '' : 'hidden'}">
-                <a href="#" id="unlock-switch-password" class="text-sm text-gray-500 hover:text-gray-700">${loginMode ? 'Use my encryption password instead' : 'Use my login password instead'}</a>
             </div>
             <div class="mt-2">
                 <a href="#" id="password-logout" class="text-xs text-gray-400 hover:text-gray-600">Log out instead</a>
@@ -919,19 +913,14 @@ class InactivityLock {
                     reportResult({ logged_out: true, message: outcome.message });
                     return;
                 }
-                this.showPasswordUnlock(true);
-                const note = document.getElementById('password-error');
-                if (note) note.textContent = outcome.message || 'Enter your login password to finish unlocking.';
+                errorEl.textContent = outcome.message || 'Enter your login password to finish unlocking.';
+                passwordInput.focus();
             });
         }
 
         document.getElementById('unlock-with-pin').addEventListener('click', (e) => {
             e.preventDefault();
             this.showPinUnlock();
-        });
-        document.getElementById('unlock-switch-password').addEventListener('click', (e) => {
-            e.preventDefault();
-            this.showPasswordUnlock(!loginMode);
         });
 
         const reportResult = (result) => {
@@ -951,54 +940,13 @@ class InactivityLock {
             const errorEl = document.getElementById('password-error');
             const password = passwordInput.value;
             if (!password) {
-                errorEl.textContent = `Enter your ${which}.`;
+                errorEl.textContent = 'Enter your login password.';
                 return;
             }
             if (button.disabled) return;
             button.disabled = true;
             button.textContent = 'Unlocking…';
             errorEl.textContent = '';
-
-            if (!loginMode) {
-                let outcome;
-                try {
-                    outcome = await window.BoxedKeys.unlockLockedSession(password);
-                } catch (error) {
-                    console.error('Encryption password unlock failed:', error);
-                    outcome = { fallback: true, message: 'Network error. Please try again.' };
-                }
-                if (outcome.unlocked) {
-                    this.wrongEncryption = 0;
-                    passwordInput.value = '';
-                    if (window.navigationManager && typeof window.navigationManager.setVaultLocked === 'function') {
-                        window.navigationManager.setVaultLocked(false);
-                    }
-                    this.unlockSession();
-                    return;
-                }
-                button.disabled = false;
-                button.textContent = 'Unlock';
-                if (outcome.wrongPassword) {
-                    // The server never sees this password, so wrong tries are counted here, with the same limit
-                    this.wrongEncryption = (this.wrongEncryption || 0) + 1;
-                    if (this.wrongEncryption >= 5) {
-                        errorEl.textContent = 'Too many failed attempts. You have been logged out.';
-                        setTimeout(() => this.signOut(), 1500);
-                        return;
-                    }
-                    errorEl.textContent = "That encryption password didn't unlock your files.";
-                    return;
-                }
-                if (outcome.loggedOut) {
-                    reportResult({ logged_out: true, message: outcome.message });
-                    return;
-                }
-                // The password was right (the files are open here), but the session needs the login password
-                this.showPasswordUnlock(true);
-                const note = document.getElementById('password-error');
-                if (note) note.textContent = outcome.message || 'Enter your login password to finish unlocking.';
-                return;
-            }
 
             let result;
             try {
@@ -1009,7 +957,8 @@ class InactivityLock {
                 });
                 result = await response.json();
             } catch (error) {
-                result = { success: false, message: 'Network error. Please try again.' };
+                // Boxed's own refusals say what went wrong; anything else is a lost connection
+                result = { success: false, message: error.name === 'Error' ? error.message : 'Network error. Please try again.' };
             }
 
             if (result.success) {

@@ -317,6 +317,11 @@ export async function grantMac(macKey, grantB64) {
     return toBase64(new Uint8Array(await subtle.sign('HMAC', macKey, enc.encode(`boxed-own-grant-v1|${grantB64}`))));
 }
 
+/** The account's stamp on its own copy of a download link's key: the website uses no copy without it. */
+export async function linkKeyMac(macKey, fileId, sealedKey) {
+    return toBase64(new Uint8Array(await subtle.sign('HMAC', macKey, enc.encode(`boxed-link-key-v1|${Number(fileId)}|${sealedKey}`))));
+}
+
 /**
  * An upload-only token's proof that it sent this key grant: HMAC-SHA256 under the token's delivery key. The owner's
  * browser opens the delivery key with the account's own secret and checks this before trusting the key.

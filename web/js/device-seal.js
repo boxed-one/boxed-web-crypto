@@ -7,7 +7,7 @@
 //     key = HKDF-SHA256(ECDH(ephemeral, seal), salt = 32 zero bytes, info = "boxed-device-package-v1|<public id>")
 //     AAD = "boxed-device-package-v1|<public id>|<user id>|<kind>"
 //
-// fingerprint() gives the 4 words the computer also shows, so the person can check they approve their own computer.
+// fingerprint() gives the 8 words the computer also shows, so the person can check they approve their own computer.
 (function (root) {
     'use strict';
 
@@ -86,15 +86,20 @@
         return 'd1.' + toBase64(ephemeralSpki) + '.' + toBase64(out);
     }
 
-    /** The 4 words for this pair of public keys: first 4 bytes of sha256(seal SPKI || sign SPKI) */
+    /**
+     * The 8 words for this pair of public keys: first 8 bytes of sha256(seal SPKI || sign SPKI). Both must be real keys:
+     * bytes that aren't could be varied freely by someone looking for another pair with the same words.
+     */
     async function fingerprint(sealPublicKeyB64, signPublicKeyB64) {
         const a = fromBase64(sealPublicKeyB64);
         const b = fromBase64(signPublicKeyB64);
+        await subtle.importKey('spki', a, ECDH, false, []);
+        await subtle.importKey('spki', b, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
         const both = new Uint8Array(a.length + b.length);
         both.set(a);
         both.set(b, a.length);
         const digest = new Uint8Array(await subtle.digest('SHA-256', both));
-        return Array.from(digest.subarray(0, 4), (i) => WORDS[i]);
+        return Array.from(digest.subarray(0, 8), (i) => WORDS[i]);
     }
 
     root.BoxedDeviceSeal = { seal, fingerprint, words: WORDS };

@@ -73,7 +73,18 @@
         }
     }
 
-    window.BoxedInboxSecret = { parse, take, mac };
+    /** The proof that goes with a form response's seal, or null when it can't be made */
+    async function sealMac(secret, linkId, seal, gen) {
+        try {
+            if (!secret || secret.length !== 32 || typeof seal !== 'string' || !window.BoxedLinkKeys) return null;
+            const key = await window.BoxedLinkKeys.deliveryKey(secret, linkId, generation(gen));
+            return window.btoa(String.fromCharCode(...new Uint8Array(await window.crypto.subtle.sign('HMAC', key, new TextEncoder().encode('boxed-link-seal-v1|' + seal)))));
+        } catch (error) {
+            return null;
+        }
+    }
+
+    window.BoxedInboxSecret = { parse, take, mac, sealMac };
 
     // The PIN or password page has no upload script: with data-link-id on this script's tag it keeps the secret for the
     // step after (and drops it from the address) the moment it loads

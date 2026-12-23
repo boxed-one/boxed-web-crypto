@@ -132,7 +132,7 @@
     /** The lock screen: unlocks this session with the account's passkey; same answers as unlockLockedSession */
     async function unlockSession() {
         const pkcs8 = await openKey(0);
-        try { return await window.BoxedKeys.unlockLockedSession(null, { pkcs8 }); } finally { pkcs8.fill(0); }
+        try { return await window.BoxedKeys.unlockLockedSession({ pkcs8 }); } finally { pkcs8.fill(0); }
     }
 
     /**

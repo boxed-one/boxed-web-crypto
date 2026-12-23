@@ -106,7 +106,7 @@ flowchart LR
 All files in `web/js/` are served by boxed.one unmodified.
 
 <details>
-<summary><strong>web/js/</strong>: 23 files plus the Argon2id build</summary>
+<summary><strong>web/js/</strong>: 25 files plus the Argon2id build</summary>
 
 | File | What it does |
 |---|---|
@@ -128,6 +128,8 @@ All files in `web/js/` are served by boxed.one unmodified.
 | `web/js/shares.js` | Share keys, signed member lists, key letters, safety codes |
 | `web/js/share-unshare.js` | Stop sharing: re-locks every name a share's key locked with the owner's own key |
 | `web/js/share-places.js` | Placing a share in one of your spaces |
+| `web/js/places.js` | Place proofs: stamps which key, folder and name go with each of your files, and checks them before anything is shared |
+| `web/js/place-review.js` | Lists what couldn't be proven, by name, and proves only what you say yes to |
 | `web/js/grant-ack.js` | Confirming where files came from, before they open |
 | `web/js/confirm-its-you.js` | Asking for a password before a sensitive action |
 | `web/js/signed-out-cleanup.js` | Clearing keys and local records when you sign out |
