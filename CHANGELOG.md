@@ -2,6 +2,11 @@
 
 Security-relevant changes to the code in this repository, newest first. Each release has a tag like `web-YYYY.MM.DD` and a signed manifest on its GitHub release. Changes that don't touch security (layout, wording, colours) aren't listed. Dates are written YYYY-MM-DD. Each release links its signed manifest (`manifest.txt` and `manifest.txt.sig` on the GitHub release for its tag). The manifest covers every file, so `sh verify.sh` shows any change.
 
+## web-2026.12.23.5 (2026-12-23)
+
+- The website's panel for a download link can now send the link by email or text itself. It asks first every time, as before: a link sent that way takes its key through Boxed's server and the email or text provider. The panel says so next to the link.
+- No file in this repository changed, and neither did the encryption.
+
 ## web-2026.12.23.4 (2026-12-23)
 
 - The website has a new panel for a file or folder's download link, its settings and the people it's shared with. It calls the same code as before to make links and shares: no file in this repository changed, and neither did the encryption.
