@@ -520,14 +520,14 @@
   async function askCard(q) {
     const answer = await card({
       icon: 'fa-link', title: q.title, text: q.text, items: q.items, seconds: 60,
-      toggle: q.always ? { label: 'Always add new files to this link', hint: 'Only files you add yourself. You can change this in Publicly Shared.' } : null,
+      toggle: q.always ? { label: 'Always add new files to this link', hint: 'Only files you add yourself. You can change this on the Shared page.' } : null,
       actions: [{ id: 'not_now', label: 'Not now' }, { id: 'add', label: 'Add to link', primary: true }],
     });
     if (answer.action !== 'add') return 'not_now';
     return answer.toggled ? 'always' : 'add';
   }
 
-  /** The link's address again, from the owner's copy of its key (Publicly Shared's Copy link) */
+  /** The link's address again, from the owner's copy of its key (the Shared page's Copy link) */
   async function urlFor(linkId) {
     const { data, raw } = await linkKeyFor(linkId);
     try { return linkUrl(data.token, raw); } finally { raw.fill(0); }

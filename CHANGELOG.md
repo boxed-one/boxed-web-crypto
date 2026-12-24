@@ -2,6 +2,13 @@
 
 Security-relevant changes to the code in this repository, newest first. Each release has a tag like `web-YYYY.MM.DD` and a signed manifest on its GitHub release. Changes that don't touch security (layout, wording, colours) aren't listed. Dates are written YYYY-MM-DD. Each release links its signed manifest (`manifest.txt` and `manifest.txt.sig` on the GitHub release for its tag). The manifest covers every file, so `sh verify.sh` shows any change.
 
+## web-2026.12.24.3 (2026-12-24)
+
+- Making a request link (an upload link others use to send files) from a folder now happens in the website's side panel, and new download links have the same layout. Both call the same code as before to make links and their keys. An email or text sent from the request link's panel still carries the address without its secret part.
+- Files and folders can be hidden from the My Files list. This only tidies the view: the server is told which items are hidden, as it is for favorites. Nothing about their encryption changes.
+- `web/js/html-safe.js`: three more named click actions, for hiding. `web/js/folder-links.js`: wording only.
+- No changes to how files are encrypted.
+
 ## web-2026.12.24.2 (2026-12-24)
 
 - The website can replace a file's contents with a new version. The new contents are encrypted in the browser with the file's own key, so its download link and shares keep working, and the old contents stay in Version history.
