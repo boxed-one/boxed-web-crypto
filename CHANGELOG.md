@@ -2,6 +2,12 @@
 
 Security-relevant changes to the code in this repository, newest first. Each release has a tag like `web-YYYY.MM.DD` and a signed manifest on its GitHub release. Changes that don't touch security (layout, wording, colours) aren't listed. Dates are written YYYY-MM-DD. Each release links its signed manifest (`manifest.txt` and `manifest.txt.sig` on the GitHub release for its tag). The manifest covers every file, so `sh verify.sh` shows any change.
 
+## web-2026.12.24.4 (2026-12-24)
+
+- The website has a new Uploads page, and several uploads can run side by side. Files are encrypted in the browser as before, each with its own key. The list of uploads is kept only in the open page. The browser stores just its settings and the number of the folder used last.
+- `web/js/inactivity-lock.js`: when Boxed locks while files are still uploading, the page is no longer reloaded. The uploads stop, the keys are cleared and everything on the page is hidden, as it already was during a folder download. The list of waiting files stays in that page's memory, so uploads can carry on after unlocking.
+- No changes to how files are encrypted.
+
 ## web-2026.12.24.3 (2026-12-24)
 
 - Making a request link (an upload link others use to send files) from a folder now happens in the website's side panel, and new download links have the same layout. Both call the same code as before to make links and their keys. An email or text sent from the request link's panel still carries the address without its secret part.

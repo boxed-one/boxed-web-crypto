@@ -501,10 +501,10 @@ class InactivityLock {
             return;
         }
         this.setLockPending(false);
-        // A page that opened locked has nothing to drop. A folder download is paused, waiting to carry on after
-        // unlocking, so that page stays: everything it showed is gone or hidden, and comes back after unlocking.
+        // A page that opened locked has nothing to drop. A folder download or uploads are paused, waiting to carry
+        // on after unlocking, so that page stays: everything it showed is gone or hidden, and comes back after unlocking.
         if (window.bxStartLocked) return;
-        if (window.BoxedBulkDownload && window.BoxedBulkDownload.isBusy()) {
+        if ((window.BoxedBulkDownload && window.BoxedBulkDownload.isBusy()) || (window.BoxedUploads && window.BoxedUploads.isBusy())) {
             // This page can stay locked for hours, so an open document, text file or comments panel closes now instead
             // of waiting hidden underneath. One with something unsaved stays, or the lock would lose it.
             document.dispatchEvent(new CustomEvent('boxed:locked'));
@@ -574,6 +574,7 @@ class InactivityLock {
             ['file-viewer-modal', 'file-actions-tooltip', 'bx-dl-dialog'].forEach((id) => document.getElementById(id)?.remove());
             document.querySelectorAll('.bx-ph-viewer').forEach((node) => node.remove());
             if (window.BoxedTransfers) window.BoxedTransfers.cover(true);
+            if (window.BoxedUploads) window.BoxedUploads.lock();
         } catch (error) {
             console.warn('Could not clear the page for the lock screen:', error);
         }
