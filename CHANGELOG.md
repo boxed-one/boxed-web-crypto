@@ -2,6 +2,10 @@
 
 Security-relevant changes to the code in this repository, newest first. Each release has a tag like `web-YYYY.MM.DD` and a signed manifest on its GitHub release. Changes that don't touch security (layout, wording, colours) aren't listed. Dates are written YYYY-MM-DD. Each release links its signed manifest (`manifest.txt` and `manifest.txt.sig` on the GitHub release for its tag). The manifest covers every file, so `sh verify.sh` shows any change.
 
+## web-2026.12.24 (2026-12-24)
+
+- A small layout change to the website's styles. No file in this repository changed, and neither did the encryption.
+
 ## web-2026.12.23.6 (2026-12-23)
 
 - `web/js/inactivity-lock.js`: locking now also forgets the list on the Documents page. The Photos and Documents pages show the last-seen list again while a new one loads: it is kept only in that tab's memory, never in the browser's storage, and is gone once Boxed locks. A list still on its way when Boxed locks is dropped.
