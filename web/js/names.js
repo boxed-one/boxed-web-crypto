@@ -913,6 +913,42 @@
         return { results, total: foundFolders.length + foundFiles.length };
     }
 
+    /**
+     * A folder with everything in it, however deep: { id, name, parent, to (the name of the folder it's in), folders:
+     * [{ path, id }], files: [{ path, id, file_size, changed_ts }] }. Paths start inside it, and '' is the folder itself.
+     * null if it isn't there (or is in the Trash). shallow: only the folder itself.
+     */
+    async function tree(folderId, shallow = false) {
+        if (!shallow) clearSearchRows();
+        const { folders, files, folderNames } = await loadSearchRows();
+        const top = folderNames.get(Number(folderId));
+        if (!top) return null;
+        const up = top.parent === null || top.parent === undefined ? null : folderNames.get(Number(top.parent));
+        const found = { id: Number(top.id), name: top.shown, parent: up ? Number(up.id) : null, to: up ? up.shown : 'My Files', folders: [{ path: '', id: Number(top.id) }], files: [] };
+        if (shallow) return found;
+        const inside = new Map(); // folder id -> the folders in it
+        for (const row of folders) {
+            if (row.parent === null || row.parent === undefined) continue;
+            const parent = Number(row.parent);
+            if (!inside.has(parent)) inside.set(parent, []);
+            inside.get(parent).push(row);
+        }
+        const paths = new Map([[found.id, '']]), join = (path, name) => (path ? `${path}/${name}` : name);
+        for (const { path, id } of found.folders) { // grows while it's walked
+            for (const row of inside.get(id) || []) {
+                if (paths.has(Number(row.id))) continue;
+                const one = { path: join(path, row.shown), id: Number(row.id) };
+                paths.set(one.id, one.path);
+                found.folders.push(one);
+            }
+        }
+        for (const row of files) {
+            const path = row.parent === null || row.parent === undefined ? undefined : paths.get(Number(row.parent));
+            if (path !== undefined) found.files.push({ path: join(path, row.shown), id: Number(row.id), file_size: Number(row.file_size), changed_ts: row.changed_ts });
+        }
+        return found;
+    }
+
     async function folderExists(parentId, name) {
         clearSearchRows();
         const { folders } = await loadSearchRows();
@@ -956,7 +992,7 @@
         accountNameKey: () => nameKey(),
         // fetch without filling in names (js/shares.js needs its share list before it can open names inside shares)
         rawFetch: (input, init) => (originalFetch || fetch)(input, init),
-        migrate, undo, search, folderPath, folderExists, appDataFolders, clearSearchRows, typeForName, status: () => api('status'), LOCKED_NAME,
+        migrate, undo, search, folderPath, folderExists, tree, appDataFolders, clearSearchRows, typeForName, status: () => api('status'), LOCKED_NAME,
         // The thumbnail key, once the name key is open; null on an account without encrypted names
         thumbKey: async () => (await nameKey()) ? thumbMemoryKey : null
     };

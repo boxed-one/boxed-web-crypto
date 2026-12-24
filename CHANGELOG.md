@@ -2,6 +2,14 @@
 
 Security-relevant changes to the code in this repository, newest first. Each release has a tag like `web-YYYY.MM.DD` and a signed manifest on its GitHub release. Changes that don't touch security (layout, wording, colours) aren't listed. Dates are written YYYY-MM-DD. Each release links its signed manifest (`manifest.txt` and `manifest.txt.sig` on the GitHub release for its tag). The manifest covers every file, so `sh verify.sh` shows any change.
 
+## web-2026.12.24.5 (2026-12-24)
+
+- A folder upload that was cut off can be carried on: after choosing the folder again, only what's missing is uploaded. For this the browser stores the folder's number in Boxed, counts of files and bytes, and SHA-256 hashes of the account and of the folder's name on the computer. No names are stored. The website compares names and sizes in the browser.
+- `web/js/names.js`: a new function lists what's inside a folder, from the names the browser has already opened. Sealing and opening names is unchanged.
+- Big files get their upload links several at a time. Each link still works for one part of one upload, with its exact size, for 30 minutes.
+- Canceling an upload that has partly arrived asks whether to keep those files or move them to the Trash.
+- No changes to how files are encrypted.
+
 ## web-2026.12.24.4 (2026-12-24)
 
 - The website has a new Uploads page, and several uploads can run side by side. Files are encrypted in the browser as before, each with its own key. The list of uploads is kept only in the open page. The browser stores just its settings and the number of the folder used last.
