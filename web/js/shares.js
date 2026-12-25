@@ -1934,6 +1934,7 @@
             console.warn('Could not check shares:', e.message);
         } finally {
             catchingUp = false;
+            caughtUpAt = Date.now();
         }
     }
 
@@ -1983,13 +1984,18 @@
         await mine(true);
     }
 
+    // An upload finishes a batch every few seconds: its files are looked at once a minute at most, not after each one
+    const AFTER_UPLOAD = 60000;
+    let caughtUpAt = 0;
+    const uploadDelay = () => Math.max(1500, caughtUpAt + AFTER_UPLOAD - Date.now());
+
     function scheduleCatchUp(delay = 1500) {
         clearTimeout(catchUpTimer);
         catchUpTimer = setTimeout(catchUp, delay);
     }
 
     // Anything that adds, renames or moves an item may touch a share
-    const CHANGING = /file_upload_handler\.php\?action=(rename_file|rename_folder|move_file|move_folder|restore_file|restore_version|delete_folder|restore_folder)|create_folder_handler\.php|direct_upload\.php|inbox\/manage_files\.php|inbox\/links\.php\?action=deliveries|upload\.php/;
+    const CHANGING = /file_upload_handler\.php\?action=(rename_file|rename_folder|move_file|move_folder|restore_file|restore_version|delete_folder|restore_folder)|create_folder_handler\.php|direct_upload\.php\?action=complete|inbox\/manage_files\.php|inbox\/links\.php\?action=deliveries|upload\.php/;
     if (typeof window.fetch === 'function') {
         const before = window.fetch;
         window.fetch = async function (input, init) {
@@ -1998,7 +2004,7 @@
                 const url = input instanceof Request ? input.url : String(input);
                 // catchUp itself checks whether this account shares anything with anyone
                 if (CHANGING.test(url) && response.ok && (!mineCache || mineCache.owned.some((s) => s.member_count > 0 || s.token_count > 0 || s.rotate_needed || s.prev_key_version !== null)
-                    || mineCache.joined.some((s) => s.rotate_needed || s.prev_key_version !== null))) scheduleCatchUp();
+                    || mineCache.joined.some((s) => s.rotate_needed || s.prev_key_version !== null))) scheduleCatchUp(/direct_upload\.php/.test(url) ? uploadDelay() : 1500);
             } catch (e) { /* never in the way */ }
             return response;
         };

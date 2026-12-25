@@ -598,6 +598,15 @@
     });
   }
 
+  // One folder after another: an upload can fill hundreds, and asking about them all at once gets this browser turned
+  // away for a while. Nothing is asked of an account that shares nothing with people.
+  async function tellAllShared(list) {
+    const S = window.BoxedShares;
+    if (!S || typeof S.mine !== 'function') return;
+    if (!((await S.mine()).owned || []).some((s) => s.state !== 'stopping' && Number(s.member_count) > 0)) return;
+    for (const [f, put] of list) await tellShared(f, put).catch(() => {});
+  }
+
   /**
    * Watches what this tab puts into folders: finished uploads (js/direct-upload.js, Notes, the document editor: all finish
    * through direct_upload.php), moves (a drag, Move, Paste after Cut) and copies. A little after the last one, asks once
@@ -625,7 +634,7 @@
       const list = [...folders];
       folders.clear();
       const ids = new Set(list.flatMap(([, put]) => [...put]));
-      for (const [f, put] of list) tellShared(f, put).catch(() => {});
+      tellAllShared(list).catch(() => {});
       if (!whole) await load().catch(() => {});
       if (!linked || !linked.size) return;
       const seen = new Set();

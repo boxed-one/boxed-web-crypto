@@ -142,6 +142,9 @@
     // (and so lockNames) while this file is still loading: further down, that threw and stopped the rest of the file
     let searchRows = null;
     let searchRowsAt = 0;
+    let folderRows = null; // a promise of the folders alone, shared by everyone who asks
+    let folderRowsAt = 0;
+    let searchLoading = null;
     let resealing = false;
 
     // Thumbnails are sealed with a key derived from the name key, the same way the apps derive it
@@ -221,7 +224,7 @@
         resealing = true;
         try {
             for (const kind of ['file', 'folder']) {
-                const rows = (await allRows('list', kind)).filter((row) => typeof row.encrypted_name === 'string' && row.encrypted_name.includes('~'));
+                const rows = (await allRows('list', kind, '&locked=1')).filter((row) => typeof row.encrypted_name === 'string' && row.encrypted_name.includes('~'));
                 const items = [];
                 for (const row of rows) {
                     try {
@@ -339,6 +342,8 @@
     function lockNames() {
         if (window.BoxedShares) window.BoxedShares.forget();
         searchRows = null;
+        searchLoading = null;
+        folderRows = null;
         memoryKey = null;
         thumbMemoryKey = null;
         keyPromise = null;
@@ -683,11 +688,11 @@
         return data;
     }
 
-    async function allRows(action, kind) {
+    async function allRows(action, kind, more = '') {
         const rows = [];
         let after = 0;
         for (;;) {
-            const page = await api(action, null, `kind=${kind}&after=${after}`);
+            const page = await api(action, null, `kind=${kind}&after=${after}${more}`);
             rows.push(...page.rows);
             if (page.rows.length < page.page) return rows;
             after = page.rows[page.rows.length - 1].id;
@@ -807,29 +812,56 @@
 
     // Search runs here, because the server can't read names
 
-    async function loadSearchRows() {
-        if (searchRows && Date.now() - searchRowsAt < 30000) return searchRows;
-        // Accounts without encrypted names have readable names in the list; they're still searched here, so the
-        // words someone searches for never leave this browser
+    // What's asked while a list is still loading waits for that one, so a page never loads the same list twice at once
+    function loadSearchRows() {
+        if (searchRows && Date.now() - searchRowsAt < 30000) return Promise.resolve(searchRows);
+        if (searchLoading) return searchLoading;
+        const loading = readSearchRows(() => searchLoading === loading).finally(() => { if (searchLoading === loading) searchLoading = null; });
+        searchLoading = loading;
+        return loading;
+    }
+
+    // Accounts without encrypted names have readable names in the list; they're still searched here, so the
+    // words someone searches for never leave this browser
+    async function nameOpener() {
         const key = active() ? await nameKey() : null;
-        const open_ = async (row) => (row.encrypted_name && key ? open(key, row.encrypted_name).catch(() => null) : null);
         const plain = (row) => (row.plain_name && !isPlaceholder(row.plain_name) ? row.plain_name : null);
-        const folders = (await allRows('list', 'folder')).filter((row) => !Number(row.is_trashed));
+        return { plain, open_: async (row) => (row.encrypted_name && key ? open(key, row.encrypted_name).catch(() => null) : null) };
+    }
+
+    /** The folders alone, { folders, folderNames }: what paths need, without the list of every file */
+    function loadFolderRows() {
+        if (folderRows && Date.now() - folderRowsAt < 30000) return folderRows;
+        const loading = (async () => {
+            const { open_, plain } = await nameOpener();
+            const folders = (await allRows('list', 'folder')).filter((row) => !Number(row.is_trashed));
+            const folderNames = new Map();
+            for (const row of folders) {
+                const opened = await open_(row);
+                row.shown = opened ? opened.name : (plain(row) || LOCKED_NAME);
+                folderNames.set(Number(row.id), row);
+            }
+            return { folders, folderNames };
+        })();
+        folderRows = loading;
+        folderRowsAt = Date.now();
+        loading.catch(() => { if (folderRows === loading) folderRows = null; });
+        return loading;
+    }
+
+    async function readSearchRows(current) {
+        const { open_, plain } = await nameOpener();
+        const { folders, folderNames } = await loadFolderRows();
         const files = (await allRows('list', 'file')).filter((row) => !Number(row.is_trashed));
-        const folderNames = new Map();
-        for (const row of folders) {
-            const opened = await open_(row);
-            row.shown = opened ? opened.name : (plain(row) || LOCKED_NAME);
-            folderNames.set(Number(row.id), row);
-        }
         for (const row of files) {
             const opened = await open_(row);
             row.shown = opened ? opened.name : (plain(row) || LOCKED_NAME);
             row.shownType = fileTypeFor(opened ? opened.type : (plain(row) ? row.plain_type : null));
         }
-        searchRows = { folders, files, folderNames };
-        searchRowsAt = Date.now();
-        return searchRows;
+        const rows = { folders, files, folderNames };
+        // Cleared while it was loading: whoever asked gets it, but it isn't kept
+        if (current()) { searchRows = rows; searchRowsAt = Date.now(); }
+        return rows;
     }
 
     // The folders from My Files down to folderId, as [{ id, name }] (the names opened here), for "Show in My Files"
@@ -849,12 +881,12 @@
     }
 
     async function appDataFolders() {
-        const { folders, folderNames } = await loadSearchRows();
+        const { folders, folderNames } = await loadFolderRows();
         return appDataFolderSet(folders, folderNames);
     }
 
     async function folderPath(folderId) {
-        const { folderNames } = await loadSearchRows();
+        const { folderNames } = await loadFolderRows();
         const path = [];
         let current = folderId === null || folderId === undefined ? null : folderNames.get(Number(folderId));
         const seen = new Set();
@@ -868,6 +900,8 @@
 
     function clearSearchRows() {
         searchRows = null;
+        searchLoading = null;
+        folderRows = null;
     }
 
     const SEARCH_TYPES = { document: ['document', 'pdf'] };
@@ -951,7 +985,7 @@
 
     async function folderExists(parentId, name) {
         clearSearchRows();
-        const { folders } = await loadSearchRows();
+        const { folders } = await loadFolderRows();
         const parent = parentId === null || parentId === undefined || parentId === '' ? null : Number(parentId);
         return folders.some((row) => (row.parent === null || row.parent === undefined ? null : Number(row.parent)) === parent && row.shown === name);
     }

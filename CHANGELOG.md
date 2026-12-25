@@ -2,6 +2,14 @@
 
 Security-relevant changes to the code in this repository, newest first. Each release has a tag like `web-YYYY.MM.DD` and a signed manifest on its GitHub release. Changes that don't touch security (layout, wording, colours) aren't listed. Dates are written YYYY-MM-DD. Each release links its signed manifest (`manifest.txt` and `manifest.txt.sig` on the GitHub release for its tag). The manifest covers every file, so `sh verify.sh` shows any change.
 
+## web-2026.12.24.6 (2026-12-24)
+
+- The website sends its requests a few at a time, and sends one again when the server was too busy to take it. Files going to and from storage aren't part of this.
+- `web/js/names.js`: paths and folder checks read only the list of folders, and a list that's still loading is shared instead of loaded twice. Sealing and opening names is unchanged.
+- `web/js/shares.js`: after uploads, shares are checked at most once a minute instead of after every batch. `web/js/folder-links.js`: shared folders are checked one after another. `web/js/html-safe.js`: one more named click action, for "Try again".
+- When My Files can't be loaded it says so, instead of looking like an empty folder.
+- No changes to how files are encrypted.
+
 ## web-2026.12.24.5 (2026-12-24)
 
 - A folder upload that was cut off can be carried on: after choosing the folder again, only what's missing is uploaded. For this the browser stores the folder's number in Boxed, counts of files and bytes, and SHA-256 hashes of the account and of the folder's name on the computer. No names are stored. The website compares names and sizes in the browser.
