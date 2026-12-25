@@ -274,11 +274,11 @@
       list.innerHTML = items.length ? items.map((item) => {
         if (item.kind === 'folder') {
           const n = (view.tree.children.get(item.id) || []).length;
-          return `<li class="fl-row"><button type="button" class="fl-name" data-open="${esc(item.id)}"><i class="fa-solid fa-folder" aria-hidden="true"></i><span>${esc(item.name)}</span></button><span class="fl-meta">${n.toLocaleString()} item${n === 1 ? '' : 's'}</span></li>`;
+          return `<li class="fl-row"><button type="button" class="fl-name" data-open="${esc(item.id)}"><span class="visit-tile"><i class="fa-solid fa-folder" aria-hidden="true"></i></span><span class="fl-text" title="${esc(item.name)}">${esc(item.name)}</span></button><span class="fl-meta">${n.toLocaleString()} item${n === 1 ? '' : 's'}</span></li>`;
         }
         const updating = item.state !== 'ok';
         const read = noteAction(item);
-        return `<li class="fl-row"><span class="fl-name"><i class="fa-regular fa-file" aria-hidden="true"></i><span>${esc(item.name)}</span></span>
+        return `<li class="fl-row"><span class="fl-name"><span class="visit-tile"><i class="fa-regular fa-file" aria-hidden="true"></i></span><span class="fl-text" title="${esc(item.name)}">${esc(item.name)}</span></span>
           <span class="fl-meta">${updating ? 'Being updated' : esc(formatBytes(item.size))}</span>
           <span class="fl-acts">${read && !updating ? `<button type="button" class="fl-btn" data-read="${esc(item.id)}">${esc(read)}</button>` : ''}
           <button type="button" class="fl-btn" data-get="${esc(item.id)}"${updating ? ' disabled' : ''} aria-label="Download ${esc(item.name)}"><i class="fa-solid fa-download" aria-hidden="true"></i></button></span></li>`;
@@ -372,7 +372,9 @@
         say(error.message, true);
         if (error.code === 'account_required') {
           const a = document.getElementById('fl-sign-in');
-          a.href = `login.php?next=${encodeURIComponent(window.location.pathname + window.location.search)}`;
+          a.href = 'login.php';
+          // As for a file link: the whole address, key included, is kept in this tab only, and signing in comes back to it (js/navigation.js)
+          try { sessionStorage.setItem('boxedPendingShare', JSON.stringify({ url: window.location.href, at: Date.now() })); } catch { /* private browsing: they reopen the link */ }
           a.hidden = false;
         }
         return;

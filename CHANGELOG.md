@@ -2,6 +2,15 @@
 
 Security-relevant changes to the code in this repository, newest first. Each release has a tag like `web-YYYY.MM.DD` and a signed manifest on its GitHub release. Changes that don't touch security (layout, wording, colours) aren't listed. Dates are written YYYY-MM-DD. Each release links its signed manifest (`manifest.txt` and `manifest.txt.sig` on the GitHub release for its tag). The manifest covers every file, so `sh verify.sh` shows any change.
 
+## web-2026.12.25 (2026-12-25)
+
+- New design for the homepage and all public pages: sign-in, sign-up, account setup, resets, download links, folder links, request links, contact and policies. How they encrypt is unchanged.
+- Setting up an account: **Add a passkey** works again. It called a function that had been renamed, and showed an error.
+- Sign-in and sign-up: the login password's fields no longer have a form name. The browser already turned the password into a code before sending, but with JavaScript turned off, or if the page's scripts didn't load, the plain form would have sent the typed login password to us over HTTPS. Now nothing typed there can be sent that way.
+- `web/js/folder-link-landing.js`: when a folder link needs a Boxed account, its address (key included) is kept in that browser tab while the person signs in, for up to 30 minutes, and then removed. File links already did this. It isn't sent anywhere.
+- `web/js/folder-link-landing.js`, `web/js/link-preview.js`: markup and wording for the new design.
+- No changes to how files are encrypted.
+
 ## web-2026.12.24.6 (2026-12-24)
 
 - The website sends its requests a few at a time, and sends one again when the server was too busy to take it. Files going to and from storage aren't part of this.

@@ -112,7 +112,7 @@
     shell.querySelector('#pv-icon').replaceChildren(icon(ICONS[kind] || 'fa-file'));
     shell.querySelector('#pv-name').textContent = opts.name;
     const facts = shell.querySelector('#pv-facts');
-    const baseFacts = formatBytes(opts.size) + ' · ' + LABELS[kind];
+    const baseFacts = formatBytes(opts.size) + ', ' + LABELS[kind];
     facts.textContent = baseFacts;
     const stage = shell.querySelector('#pv-stage');
     const foot = shell.querySelector('#pv-count');
@@ -155,7 +155,7 @@
     document.body.classList.add('bx-pv-on');
     shell.hidden = false;
     const card = document.getElementById('link-view-root');
-    const page = card && card.closest('.flex-grow');
+    const page = card && card.closest('.visit-page');
     if (page) page.hidden = true;
 
     const show = async () => {
@@ -240,7 +240,7 @@
           const n = [['pages', 'page'], ['slides', 'slide'], ['sheets', 'sheet'], ['chapters', 'chapter']]
             .map(([key, word]) => (Number.isInteger(f[key]) && f[key] > 0 && f[key] < 1e6 ? f[key] + ' ' + word + (f[key] === 1 ? '' : 's') : null))
             .find(Boolean);
-          if (n) foot.textContent = n + ' · ';
+          if (n) foot.textContent = n + '. ';
         } else if (data.event === 'error' && !finished) {
           finished = true;
           window.removeEventListener('message', onMessage);
@@ -259,7 +259,7 @@
     } else {
       // A link with a download limit: one click, and the preview counts like Download
       const box = el('div', 'pv-message');
-      const button = el('button', 'pv-btn pv-btn-primary');
+      const button = el('button', 'btn');
       button.type = 'button';
       button.append(icon('fa-eye'), el('span', '', 'Show preview'));
       button.addEventListener('click', show);
