@@ -13,6 +13,7 @@
 
     let mineCache = null;          // the last ?action=mine answer
     const keyCache = new Map();    // "share:version" -> Promise<{ nameKey, wrapKey, raw }>
+    let contactsStored = null;     // { sealed, base }: the synced copy contactsCache started from, and its contents then
     let contactsCache = null;      // { [userId]: { email, fp, verified }, __emails: { [address]: { [fp]: verified } } }
     const SHARE_OWNER = Symbol('share owner'); // marks what ownerOf checks; a symbol, so no server answer can carry it
 
@@ -1427,6 +1428,18 @@
 
     async function loadContacts() {
         if (contactsCache) return contactsCache;
+        const stored = await fetchContacts();
+        if (contactsCache) return contactsCache; // loaded meanwhile, and maybe changed since
+        contactsStored = { sealed: stored.sealed, base: JSON.stringify(stored.list) };
+        contactsCache = stored.list;
+        // Kept with a plain count by earlier versions: saved again once with a time, which puts right a list an app
+        // refuses because an open tab had put back one older than the app has seen
+        if (stored.sealed && !((stored.list.__v || 0) >= CLOCK_VERSIONS)) saveContacts().catch((e) => console.warn('Could not save the remembered keys:', e && e.message));
+        return contactsCache;
+    }
+
+    /** The synced list as it is now, checked: { sealed, list }. Throws untrusted if it's older than one seen here */
+    async function fetchContacts() {
         const { sealed_list: sealed } = await api('contacts');
         // Outside the try: if asking for the account's keys fails, this stops, instead of counting as nothing remembered
         let slots = [];
@@ -1435,8 +1448,7 @@
         try { seen = Math.max(0, ...slots.map((slot) => Number(localStorage.getItem(slot)) || 0)); } catch (e) { /* no storage */ }
         if (!sealed) {
             if (seen > 0) throw untrusted('the remembered keys are missing');
-            contactsCache = withAddresses({});
-            return contactsCache;
+            return { sealed: '', list: withAddresses({}) };
         }
         const stored = unb64(sealed.slice(3));
         const plain = await crypto.subtle.decrypt(
@@ -1444,24 +1456,103 @@
             await contactsKey(), stored.subarray(IV_BYTES));
         const loaded = JSON.parse(new TextDecoder().decode(plain)) || {};
         if ((loaded.__v || 0) < seen) throw untrusted('the remembered keys are older than ones already seen');
-        contactsCache = withAddresses(loaded);
-        return contactsCache;
+        return { sealed, list: withAddresses(loaded) };
     }
 
-    async function saveContacts() {
+    // The list's version is the time it was saved, in seconds: always later than any count kept before
+    const CLOCK_VERSIONS = 1700000000;
+    const isMap = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+    const sameValue = (a, b) => (isMap(a) && isMap(b)
+        ? Object.keys(a).length === Object.keys(b).length && Object.keys(a).every((k) => Object.hasOwn(b, k) && sameValue(a[k], b[k]))
+        : JSON.stringify(a) === JSON.stringify(b));
+
+    /** What this tab changed since base, on top of what's stored now. both(mine, theirs) settles what both changed */
+    function joinMaps(base, mine, theirs, both) {
+        const out = Object.create(null);
+        for (const key of new Set([...Object.keys(theirs || {}), ...Object.keys(mine || {})])) {
+            const [b, m, t] = [base, mine, theirs].map((from) => (from && Object.hasOwn(from, key) ? from[key] : undefined));
+            const value = sameValue(m, b) ? t : sameValue(t, b) || t === undefined ? m : m === undefined ? undefined : both(m, t);
+            if (value !== undefined) out[key] = value;
+        }
+        return out;
+    }
+
+    /** Two copies of the remembered keys, both changed since base. What only moves forward keeps the later of the two */
+    function joinContacts(base, mine, theirs) {
+        const people = (list) => Object.fromEntries(Object.entries(list || {}).filter(([key]) => !key.startsWith('__')));
+        const out = { ...theirs, ...mine };
+        for (const key of Object.keys(out)) if (!key.startsWith('__')) delete out[key];
+        // A key someone verified isn't put back to one nobody did
+        Object.assign(out, joinMaps(people(base), people(mine), people(theirs), (m, t) => (t.verified && !m.verified ? t : m)));
+        out.__emails = joinMaps(base.__emails, mine.__emails, theirs.__emails, (m, t) => {
+            const keys = { ...t, ...m };
+            for (const fp of Object.keys(keys)) keys[fp] = !!((t && t[fp]) || (m && m[fp]));
+            return keys;
+        });
+        out.__shares = joinMaps(base.__shares, mine.__shares, theirs.__shares, (m, t) => {
+            if (m.owner && t.owner && (m.owner !== t.owner || m.ownerFp !== t.ownerFp)) throw untrusted("this share's owner changed");
+            return { ...t, ...m, owner: m.owner || t.owner || null, ownerFp: m.ownerFp || t.ownerFp || null,
+                     ...Object.fromEntries(FORWARD.map((k) => [k, Math.max(m[k] || 0, t[k] || 0)])) };
+        });
+        out.__links = joinMaps(base.__links, mine.__links, theirs.__links, (m, t) => ((m.g || 0) !== (t.g || 0) ? ((m.g || 0) > (t.g || 0) ? m : t) : m.r === 1 ? m : t));
+        out.__spaces = joinMaps(base.__spaces, mine.__spaces, theirs.__spaces, (m, t) => Math.max(Number(m) || 0, Number(t) || 0));
+        out.__v = Math.max(mine.__v || 0, theirs.__v || 0);
+        return out;
+    }
+
+    // One save at a time in this tab
+    let contactsSaving = Promise.resolve();
+    function saveContacts() {
+        const next = contactsSaving.then(saveContactsNow);
+        contactsSaving = next.catch(() => {});
+        return next;
+    }
+
+    /**
+     * Saves this tab's changes into the list as it is on the server now: an app or another tab may have saved since this
+     * one loaded it, and putting an older list back would make them refuse it.
+     */
+    async function saveContactsNow() {
         // Without encrypted names there's no key to keep the list with: remember for this visit only
         const key = await window.BoxedNames.accountNameKey();
         if (!key) return;
-        contactsCache = contactsCache || {};
-        contactsCache.__v = (contactsCache.__v || 0) + 1;
+        for (let tries = 0; ; tries++) {
+            const now = await fetchContacts();
+            contactsCache = contactsCache || withAddresses({});
+            if (!contactsStored || now.sealed !== contactsStored.sealed) {
+                const joined = joinContacts(contactsStored ? JSON.parse(contactsStored.base) : {}, contactsCache, now.list);
+                // The same object: whoever is using the list goes on with what it says now
+                for (const k of Object.keys(contactsCache)) delete contactsCache[k];
+                Object.assign(contactsCache, joined);
+                contactsStored = { sealed: now.sealed, base: JSON.stringify(now.list) };
+            }
+            contactsCache.__v = Math.max((contactsCache.__v || 0) + 1, Math.floor(Date.now() / 1000));
+            const plain = JSON.stringify(contactsCache);
+            const sealed = await sealContacts(key, plain);
+            // The server saves it only over the very list it was made from
+            const saved = await api('save_contacts', { sealed_list: sealed, instead_of: await sha256Hex(now.sealed) });
+            if (saved.changed) {
+                if (tries >= 4) throw new Error('Something else kept changing your remembered keys. Please try again.');
+                continue;
+            }
+            contactsStored = { sealed, base: plain };
+            try { localStorage.setItem((await contactsSlots())[0], String(JSON.parse(plain).__v)); } catch (e) { /* no storage */ }
+            return;
+        }
+    }
+
+    async function sha256Hex(text) {
+        return [...new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(text)))].map((n) => n.toString(16).padStart(2, '0')).join('');
+    }
+
+    async function sealContacts(key, plain) {
         const iv = crypto.getRandomValues(new Uint8Array(IV_BYTES));
         const cipher = new Uint8Array(await crypto.subtle.encrypt(
             { name: 'AES-GCM', iv, additionalData: encoder.encode('boxed-contacts-v1') },
-            key, encoder.encode(JSON.stringify(contactsCache || {}))));
+            key, encoder.encode(plain)));
         const out = new Uint8Array(IV_BYTES + cipher.length);
         out.set(iv); out.set(cipher, IV_BYTES);
-        await api('save_contacts', { sealed_list: `c1.${b64(out)}` });
-        try { localStorage.setItem((await contactsSlots())[0], String(contactsCache.__v)); } catch (e) { /* no storage */ }
+        return `c1.${b64(out)}`;
     }
 
     /**
@@ -2044,6 +2135,7 @@
     function forget() {
         mineCache = null;
         contactsCache = null;
+        contactsStored = null;
         keyCache.clear();
         pairCache.clear();
         peopleCache.clear();
