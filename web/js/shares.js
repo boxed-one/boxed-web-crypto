@@ -930,13 +930,13 @@
     // grants: what may be put in the share: the key the server gives has to be one of them (placesIn), or in a share this
     // account joined, that share's own copy
     async function decryptedForThumb(fileId, type, shared, shareId, grants) {
-        const data = await (await fetch(`includes/file_upload_handler.php?action=get_file_url&id=${Number(fileId)}&download=false`, { credentials: 'same-origin' })).json();
+        const data = await (await fetch(`includes/file_upload_handler.php?action=get_file_url&id=${Number(fileId)}&lock=1`, { credentials: 'same-origin' })).json();
         if (!data.success || !data.is_encrypted || !window.BoxedChunked || !window.BoxedChunked.isChunked(data.encryption_metadata) || !window.unlockChunkedFileKey) return null;
         const itsOwn = new RegExp(`^share:${Number(shareId)}:\\d+:${Number(fileId)}:`).test(String(data.key_grant));
         if (!itsOwn && (shared || !grants || grants.get(Number(fileId)) !== data.key_grant)) return null;
         const key = await window.unlockChunkedFileKey(data.key_grant, Number(fileId), data.key_grant_mac, undefined, undefined, shared);
         if (!key) return null;
-        return window.BoxedChunked.decryptToBlob({ getUrl: window.chunkedUrlProvider(Number(fileId), data.url), key, metadata: data.encryption_metadata, type });
+        return window.BoxedChunked.decryptToBlob({ getUrl: window.chunkedUrlProvider(Number(fileId), data), key, metadata: data.encryption_metadata, type });
     }
 
     const filling = new Set();

@@ -159,19 +159,20 @@
   }
 
   /** A short address for one file, checked to be for the object sealed in its item: {url, metadata} */
-  async function fileUrl(view, item) {
+  // An address for one piece of a file; without from and to, the first piece, which is all of a small file
+  async function fileUrl(view, item, from, to) {
     await count(view);
-    const r = await post('file_url', { token: view.token, item_id: item.item_id });
+    const r = await post('file_url', { token: view.token, item_id: item.item_id, ...(from === undefined ? { lock: 1 } : { from, to }) });
     if (r.status === 404) throw Object.assign(new Error('This file is no longer in the link.'), { permanent: true });
     if (r.status === 409) throw Object.assign(new Error('This file is being updated. Try again later.'), { permanent: true });
-    if (r.status !== 200 || !r.data.success || !r.data.url) throw new Error(r.data.message || 'Could not get this file. Try again.');
+    if (r.status !== 200 || !r.data.success || !r.data.url) throw window.BoxedChunked.noLink(r.data, 'Could not get this file. Try again.');
     if (objectOf(r.data.url) !== item.stored_name) {
       throw Object.assign(new Error('This isn\'t the file that was shared, so it wasn\'t opened.'), { permanent: true, isIntegrity: true });
     }
     let metadata = r.data.encryption_metadata;
     if (typeof metadata === 'string') { try { metadata = JSON.parse(metadata); } catch (e) { metadata = null; } }
     if (!metadata) throw Object.assign(new Error('This file is missing its encryption details.'), { permanent: true });
-    return { url: r.data.url, metadata };
+    return { url: r.data.url, from: r.data.from, to: r.data.to, metadata };
   }
 
   async function fileKeyRaw(view, item) {
@@ -193,15 +194,14 @@
       const key = await crypto.subtle.importKey('raw', raw, { name: 'AES-GCM' }, false, ['decrypt']);
       const metadata = first.metadata;
       if (window.BoxedChunked && window.BoxedChunked.isChunked(metadata)) {
-        let next = first.url;
         await window.BoxedChunked.decryptStream({
-          getUrl: async () => { if (next) { const u = next; next = null; return u; } return (await fileUrl(view, item)).url; },
+          getUrl: window.BoxedChunked.linkSource(first, async (host, from, to) => (await fileUrl(view, item, from, to)).url),
           key, metadata, signal, onProgress: onBytes || (() => {}), onChunk: async (plain) => write(new Uint8Array(plain)),
         });
         return;
       }
       // Older files: one encrypted piece, checked whole
-      const response = await window.fetch(first.url, { signal });
+      const response = await window.fetch(first.url, { signal, headers: { Range: `bytes=${first.from}-${first.to}` } });
       if (!response.ok) throw new Error(`Storage responded ${response.status}`);
       const cipher = await response.arrayBuffer();
       if (onBytes) onBytes(cipher.byteLength);
@@ -294,9 +294,8 @@
         const key = await crypto.subtle.importKey('raw', raw, { name: 'AES-GCM' }, false, ['decrypt']);
         raw.fill(0);
         if (window.BoxedChunked && window.BoxedChunked.isChunked(first.metadata)) {
-          let next = first.url;
           const saved = await window.BoxedChunked.downloadFile({
-            getUrl: async () => { if (next) { const u = next; next = null; return u; } return (await fileUrl(view, item)).url; },
+            getUrl: window.BoxedChunked.linkSource(first, async (host, from, to) => (await fileUrl(view, item, from, to)).url),
             key, metadata: first.metadata, fallbackName: item.name, type: typeFor(item.name),
             onProgress: (done) => say(`Downloading ${item.name}… ${Math.round((done / Math.max(1, first.metadata.originalSize)) * 100)}%`),
           });

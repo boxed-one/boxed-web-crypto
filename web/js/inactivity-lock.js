@@ -125,7 +125,8 @@ class InactivityLock {
     // The lock time has passed with no one using the page. A transfer the person chose to keep unlocked for puts
     // the lock off, checked again every few seconds; as soon as none is moving any more, the page locks.
     idleTimeUp() {
-        if (this.isLocked) return;
+        // Downloads restart the timer as they move, also when auto-lock is off
+        if (this.isLocked || !this.settings.auto_lock_enabled) return;
         if (this.holdActive()) {
             this.lockDue = true;
             clearTimeout(this.recheckTimer);

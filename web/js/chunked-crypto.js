@@ -119,8 +119,29 @@
         return typeof answer === 'string' ? { url: answer, host: 'a', hosts: 1 } : { url: answer.url, host: answer.host === 'b' ? 'b' : 'a', hosts: answer.hosts === 2 ? 2 : 1 };
     }
 
+    /**
+     * The getUrl every download here takes: a new link for each piece, since a link lasts seconds and works for exactly the
+     * bytes it was made for (includes/PieceLink.php). ask(host, from, to) gets one from the server. first: the answer that
+     * came with the file's details, used once if it's for the piece that's wanted.
+     */
+    function linkSource(first, ask) {
+        let next = first && first.url ? first : null;
+        return async (host, from, to) => {
+            const ready = next;
+            next = null;
+            return ready && Number(ready.from) === from && Number(ready.to) === to ? ready : ask(host, from, to);
+        };
+    }
+
+    /** The server said no to a link. permanent: asking again in the next minute or two won't change it (a pause, a changed file) */
+    function noLink(answer, fallback) {
+        const a = answer || {};
+        const permanent = ['downloads_paused', 'update_needed', 'bad_range'].includes(a.error) || Number(a.retry_after) > 90;
+        return Object.assign(new Error(a.message || fallback), { permanent });
+    }
+
     async function fetchRange(getUrl, metadata, start, size, signal, onBytes, link) {
-        const url = link ? link.url : linkOf(await getUrl()).url;
+        const url = (link || linkOf(await getUrl('a', start, start + size - 1))).url;
         let response;
         try {
             response = await fetch(url, { signal, headers: { Range: `bytes=${start}-${start + size - 1}` } });
@@ -170,10 +191,11 @@
     }
 
     /**
+     * stillEncrypted: hand over each piece as it's stored, not opened (My Files, "Download encrypted copy").
      * Downloads several chunks at once, decrypts each as it arrives and hands them to onChunk strictly in order.
-     * getUrl returns a fresh signed URL for every request, since those expire within seconds.
+     * getUrl(host, from, to) returns a fresh link for those bytes (linkSource above).
      */
-    async function decryptStream({ getUrl, key, metadata, onChunk, onProgress, signal }) {
+    async function decryptStream({ getUrl, key, metadata, onChunk, onProgress, signal, stillEncrypted = false }) {
         checkMetadata(metadata);
         const count = metadata.chunkCount;
         const controller = new AbortController();
@@ -240,7 +262,8 @@
                     await waitForConnection();
                     received[index] = 0;
                     const wanted = hosts > 1 && load.b < load.a ? 'b' : 'a';
-                    link = linkOf(await getUrl(wanted));
+                    const from = index * encryptedPartSize(metadata);
+                    link = linkOf(await getUrl(wanted, from, from + encryptedChunkSize(metadata, index) - 1));
                     load[link.host]++;
                     if (link.hosts !== hosts && Pace) {
                         hosts = link.hosts;
@@ -254,10 +277,10 @@
                     load[link.host]--;
                     link = null;
                     pace.done(stored.length);
-                    return await decryptChecked(key, metadata, index, stored);
+                    return stillEncrypted ? stored : await decryptChecked(key, metadata, index, stored);
                 } catch (error) {
                     if (link) load[link.host]--;
-                    if (failure || error.isIntegrity || attempt >= RETRY_DELAYS.length) throw error;
+                    if (failure || error.isIntegrity || error.permanent || attempt >= RETRY_DELAYS.length) throw error;
                     // Storage throttling or a dropped connection: fewer at once from here
                     if (Pace && Pace.isSlowDown(error)) pace.slowDown();
                     received[index] = 0;
@@ -413,7 +436,7 @@
     }
 
     // Returns false if the person cancelled, true once the file is saved. Partial files are never kept.
-    async function downloadFile({ getUrl, key, metadata, fallbackName, type: knownType, onProgress, signal }) {
+    async function downloadFile({ getUrl, key, metadata, fallbackName, type: knownType, onProgress, signal, stillEncrypted = false }) {
         // The name from the file list is the current one, as a rename doesn't update the metadata
         const name = fallbackName || metadata.originalName || 'download';
         const type = knownType || metadata.originalType || 'application/octet-stream';
@@ -426,6 +449,7 @@
                 metadata,
                 onProgress,
                 signal,
+                stillEncrypted,
                 onChunk: async (plain) => {
                     try {
                         await sink.write(plain);
@@ -458,6 +482,8 @@
     }
 
     window.BoxedChunked = {
+        linkSource,
+        noLink,
         sweepTempFiles,
         isChunked,
         createMetadata,

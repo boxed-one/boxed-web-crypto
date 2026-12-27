@@ -165,7 +165,7 @@
         bytes = await opts.getBytes();
       } catch (e) {
         if (e && e.message === 'limit_reached') return failed('This link has reached its download limit.');
-        return failed(FAILED);
+        return failed(e && e.permanent && !e.isIntegrity ? e.message : FAILED); // a paused link, say
       }
       draw(kind, bytes);
     };
