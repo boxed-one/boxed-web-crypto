@@ -1281,7 +1281,7 @@
         const signature = await signProof(identity, data.user, data.purpose, data.challenge, await bundleBinding(bundle));
         const answer = await postKeys('set_key_bundle', { key_bundle: bundle, challenge: data.challenge, signature, mode: 'change', ...(confirmWith || {}) });
         if (!answer.success) {
-            throw Object.assign(new Error(answer.message || 'Your encryption password was not changed.'), { needsCode: !!answer.needs_code });
+            throw Object.assign(new Error(answer.message || 'Your encryption password was not changed.'), { needsCode: !!answer.needs_code, ask: answer });
         }
     }
 
@@ -1383,7 +1383,7 @@
          * Changes the login password. Refused if the new one is the encryption password. With two-factor on the server
          * asks for a code: needsCode comes back, and the caller tries again with one.
          */
-        async setLoginPassword(newPassword, currentPassword, code = '') {
+        async setLoginPassword(newPassword, currentPassword, code = 'any') {
             const bundle = await serverBundle();
             if (await this.opensPrivateKey(newPassword, bundle)) {
                 return { error: 'This is your encryption password. Choose a different one.' };
@@ -1398,7 +1398,7 @@
                 return { error: error.message };
             }
             const answer = await postKeys('set_login_password', body);
-            if (!answer.success) return { error: answer.message || 'Your login password was not saved.', needsCode: !!answer.needs_code };
+            if (!answer.success) return { error: answer.message || 'Your login password was not saved.', needsCode: !!answer.needs_code, ask: answer };
             return { ok: true, changed: !!answer.changed };
         },
 
@@ -1616,6 +1616,22 @@
                 next: await encryptPrivateKeyForStorage(priv, newPassword),
                 recovery: await lockWithNewRecoveryKey(priv)
             };
+        },
+
+        /** Lost two-factor (lost-two-factor.php): opens the locked key with the encryption password, here, and signs
+         * the server's challenge for this session. Null when the password is wrong. The key isn't kept. */
+        async proveWithPassword(password, data, binding) {
+            const bundle = data.bundle;
+            let priv;
+            try {
+                priv = await decryptPrivateKeyFromStorage(password, bundle.encrypted_private_key, bundle.kdf_salt, bundle.kdf_iv, { name: bundle.kdf_name, hash: bundle.kdf_hash }, true);
+            } catch (error) {
+                return null;
+            }
+            const pkcs8 = await subtle.exportKey('pkcs8', priv);
+            const identity = await deriveIdentity(pkcs8);
+            new Uint8Array(pkcs8).fill(0);
+            return signProof(identity, data.user, data.purpose, data.challenge, binding);
         },
 
         /**
