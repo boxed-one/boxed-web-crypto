@@ -338,8 +338,15 @@
         return keyPromise;
     }
 
+    // Entries opened on this page, so showing them again doesn't open them again. In this tab's memory only, never in
+    // browser storage, and gone when Boxed locks. One still opening at that moment lands in the map that was let go.
+    let openedEntries = new Map();
+    const OPENED_ENTRIES_KEPT = 1000;
+
     // Locking: the name key leaves memory with the private key, and the next unlock may ask again
     function lockNames() {
+        openedEntries = new Map();
+        if (typeof document !== 'undefined' && document.dispatchEvent && typeof CustomEvent === 'function') document.dispatchEvent(new CustomEvent('boxed:names-locked'));
         if (window.BoxedShares) window.BoxedShares.forget();
         searchRows = null;
         searchLoading = null;
@@ -397,6 +404,8 @@
     }
 
     async function openEntry(sealed, privateKey) {
+        const kept = openedEntries;
+        if (kept.has(sealed)) return kept.get(sealed);
         const [body, grant] = sealed.slice(ENTRY_PREFIX.length).split('~');
         const raw = await crypto.subtle.decrypt({ name: 'RSA-OAEP' }, privateKey, fromBase64(grant));
         const key = await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['decrypt']);
@@ -404,7 +413,10 @@
         const bytes = fromBase64(body);
         const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: bytes.slice(0, 12) }, key, bytes.slice(12));
         const entry = JSON.parse(entryDecoder.decode(plain));
-        return entry && typeof entry === 'object' ? entry : {};
+        const opened = entry && typeof entry === 'object' ? entry : {};
+        if (kept.size >= OPENED_ENTRIES_KEPT) kept.delete(kept.keys().next().value);
+        kept.set(sealed, opened);
+        return opened;
     }
 
     function timeAgo(when) {

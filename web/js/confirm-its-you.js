@@ -8,7 +8,7 @@
      * Under a code box: the account's other ways to pass, as buttons. "Text me a code instead" and "Approve in the Boxed app
      * instead" send a word in place of the code (send: puts it in the box and submits); the authenticator app needs nothing
      * sent, so note says what to type. When the answer carries a request to a phone, its number is shown too.
-     * after: the element it goes under; answer: the server's (includes/SecondStep.php)
+     * after: the element it goes under; answer: the server's
      */
     function otherWay(after, answer, { note, send, className = 'bx-other-way' }) {
         let box = after.nextElementSibling;
