@@ -2,6 +2,12 @@
 
 Security-relevant changes to the code in this repository, newest first. Each release has a tag like `web-YYYY.MM.DD` and a signed manifest on its GitHub release. Changes that don't touch security (layout, wording, colours) aren't listed. Dates are written YYYY-MM-DD. Each release links its signed manifest (`manifest.txt` and `manifest.txt.sig` on the GitHub release for its tag). The manifest covers every file, so `sh verify.sh` shows any change.
 
+## web-2026.12.29.2 (2026-12-29)
+
+- A file opened from Favorites or the folder tree said "Not encrypted" in its details when the page didn't know yet. The files were encrypted; only the label was wrong. The page now asks first, and says nothing about encryption until it knows.
+- `web/js/names.js`: a folder made in the last half minute is found when the page works out where a file is.
+- No changes to how files are encrypted.
+
 ## web-2026.12.29 (2026-12-29)
 
 - Someone who lost both their encryption password and their recovery key can keep their account and start over with an empty drive. The browser makes new keys and a new recovery key, the same way as for a new account. Nobody can open the old files without the old password or old recovery key, including us. The old drive stays locked with its old keys, and is deleted after 72 hours unless its owner opens it or chooses to keep it.

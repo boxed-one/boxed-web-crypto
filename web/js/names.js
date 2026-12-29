@@ -898,7 +898,12 @@
     }
 
     async function folderPath(folderId) {
-        const { folderNames } = await loadFolderRows();
+        let { folderNames } = await loadFolderRows();
+        // One made since the list was kept (an upload can make folders) isn't in it: look again, unless the list is brand new
+        if (folderId !== null && folderId !== undefined && !folderNames.has(Number(folderId)) && Date.now() - folderRowsAt > 2000) {
+            folderRows = null;
+            ({ folderNames } = await loadFolderRows());
+        }
         const path = [];
         let current = folderId === null || folderId === undefined ? null : folderNames.get(Number(folderId));
         const seen = new Set();
