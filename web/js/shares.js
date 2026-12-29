@@ -149,7 +149,8 @@
             const a = await window.BoxedSharePlaces.accountHere();
             return { id: a.id, public_key: a.public_key, signing_key: a.signing_key };
         }
-        return myKeys();
+        const keys = await myKeys();
+        return share && share.moved === true && share.state === 'stopping' ? { ...keys, id: Number(share.owner_id) } : keys;
     }
 
     const peopleCache = new Map(); // share id -> Promise<members answer>
@@ -624,7 +625,9 @@
     /** Only shares whose owner is this account count as owned, and none of those as joined (the server's word on both) */
     function trustedMine(data) {
         const me = Number(data.me);
-        data.owned = (data.owned || []).filter((s) => Number(s.owner_id) === me);
+        // One that came along with an old drive still names the account it was made in. It's only ever
+        // being stopped, and its key opens only with this drive's own secret, so the server's word gives it nothing more
+        data.owned = (data.owned || []).filter((s) => Number(s.owner_id) === me || (s.moved === true && s.state === 'stopping'));
         data.joined = (data.joined || []).filter((s) => Number(s.owner_id) !== me);
         // A space tab: the account's shares placed here (share-places.js), used as the account. Never one this space
         // or the account owns

@@ -2,6 +2,13 @@
 
 Security-relevant changes to the code in this repository, newest first. Each release has a tag like `web-YYYY.MM.DD` and a signed manifest on its GitHub release. Changes that don't touch security (layout, wording, colours) aren't listed. Dates are written YYYY-MM-DD. Each release links its signed manifest (`manifest.txt` and `manifest.txt.sig` on the GitHub release for its tag). The manifest covers every file, so `sh verify.sh` shows any change.
 
+## web-2026.12.29 (2026-12-29)
+
+- Someone who lost both their encryption password and their recovery key can keep their account and start over with an empty drive. The browser makes new keys and a new recovery key, the same way as for a new account. Nobody can open the old files without the old password or old recovery key, including us. The old drive stays locked with its old keys, and is deleted after 72 hours unless its owner opens it or chooses to keep it.
+- It takes the login password, two-factor if it's on, and a link sent to the account's email. Shares and download links from the old drive stop, and every device is signed out.
+- `web/js/shares.js`: folders that were shared from an old drive are read with the account id their keys were signed for, so their names can still be opened by their owner.
+- No changes to how files are encrypted.
+
 ## web-2026.12.28.6 (2026-12-28)
 
 - One download link can hold several picked files and folders. New `web/js/set-links.js` and `web/js/set-link-page.js`. It works like a folder link: the owner's browser makes a random 32-byte link key, seals each name and file key with it, and the key is only in the part of the address after `#`, which browsers don't send. The browser checks that the server's answer holds only what was picked.
