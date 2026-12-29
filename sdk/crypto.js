@@ -607,6 +607,59 @@ export async function openThumbnail(keys, fileId, sealedThumb, sealedMeta) {
     return { image, meta };
 }
 
+/**
+ * Seals a small JPEG (or HEIC) and what's known about the photo for the gallery: { thumb, meta }. With the account's
+ * thumbnail key, or, for an upload-only token, with a new key sealed to the account's public key.
+ */
+export async function sealThumbnail(keys, fileId, image, details) {
+    const meta = enc.encode(JSON.stringify(details));
+    if (keys.thumbKey) {
+        return { thumb: 't1.' + toBase64(await gcmSeal(keys.thumbKey, image, thumbAad('image', fileId))), meta: 't1.' + toBase64(await gcmSeal(keys.thumbKey, meta, thumbAad('meta', fileId))) };
+    }
+    const { raw, key } = await newFileKey();
+    const locked = await wrapFileKey(keys.publicKey, raw);
+    raw.fill(0);
+    return { thumb: `s1.${locked}.${toBase64(await gcmSeal(key, image, thumbAad('image', fileId)))}`, meta: 's1.' + toBase64(await gcmSeal(key, meta, thumbAad('meta', fileId))) };
+}
+
+// ---- Links to a folder or to several items (API 1.11.0) -------------------------------------------------------
+// As js/folder-link-keys.js: every item is sealed with the link's key and bound to the link and the item, so Boxed
+// can't move a name or a key to another one. Item ids are "f<file id>" and "d<folder id>".
+
+function linkItemAad(kind, linkId, itemId) {
+    if (!/^[fd]\d+$/.test(String(itemId)) || !Number.isSafeInteger(Number(linkId)) || Number(linkId) < 1) throw new BoxedCryptoError('Not a link item.');
+    return enc.encode(`${kind}|${Number(linkId)}|${itemId}`);
+}
+
+export async function sealLinkItem(linkKey, linkId, itemId, { name, parent = null, stored_name = null }) {
+    const item = { name: String(name), parent: parent === null ? null : String(parent) };
+    if (stored_name !== null) item.stored_name = String(stored_name);
+    return toBase64(await gcmSeal(await aesKey(linkKey), enc.encode(JSON.stringify(item)), linkItemAad('boxed-folder-link-v1', linkId, itemId)));
+}
+
+export async function openLinkItem(linkKey, linkId, itemId, sealed) {
+    const item = JSON.parse(dec.decode(await gcmOpen(await aesKey(linkKey), fromBase64(sealed), linkItemAad('boxed-folder-link-v1', linkId, itemId))));
+    if (!item || typeof item.name !== 'string') throw new BoxedCryptoError('Not a link item.');
+    return item;
+}
+
+export async function lockLinkFileKey(linkKey, linkId, itemId, rawFileKey) {
+    return toBase64(await gcmSeal(await aesKey(linkKey), rawFileKey, linkItemAad('boxed-folder-link-key-v1', linkId, itemId)));
+}
+
+/** The owner's copy of such a link's key: sealed with the account's name key, bound to the link and its folder (0 for several items) */
+const linkOwnerAad = (linkId, folderId) => enc.encode(`boxed-folder-link-owner-v2|${Number(linkId)}|${Number(folderId) || 0}`);
+
+export async function sealLinkKeyForOwner(nameKey, linkId, folderId, linkKey) {
+    return toBase64(await gcmSeal(nameKey, linkKey, linkOwnerAad(linkId, folderId)));
+}
+
+export async function openLinkKeyForOwner(nameKey, linkId, folderId, sealed) {
+    const raw = await gcmOpen(nameKey, fromBase64(sealed), linkOwnerAad(linkId, folderId));
+    if (raw.length !== 32) throw new BoxedCryptoError('Not a link key.');
+    return raw;
+}
+
 // ---- Request links' PINs (API 1.6.0) --------------------------------------------------------------------------
 // The owner's copy of a request link's PIN, as js/names.js sealLocal keeps it: AES-GCM with the name key, additional
 // data "boxed-local-v1|inbox-pin", the PIN as JSON. Boxed keeps only a hash of the PIN and this sealed copy.

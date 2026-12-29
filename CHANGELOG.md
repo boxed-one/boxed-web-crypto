@@ -2,6 +2,12 @@
 
 Security-relevant changes to the code in this repository, newest first. Each release has a tag like `web-YYYY.MM.DD` and a signed manifest on its GitHub release. Changes that don't touch security (layout, wording, colours) aren't listed. Dates are written YYYY-MM-DD. Each release links its signed manifest (`manifest.txt` and `manifest.txt.sig` on the GitHub release for its tag). The manifest covers every file, so `sh verify.sh` shows any change.
 
+## web-2026.12.29.5 (2026-12-29)
+
+- Approving a computer, and making an API token, has one more choice: letting it have Boxed email or text the owner's links. It's off unless ticked, and only for a computer or token that may manage links.
+- The guides cover the new command line, SDK and API versions.
+- No changes to how files are encrypted.
+
 ## web-2026.12.29.4 (2026-12-29)
 
 - The buttons for the Mac and iPhone apps, at the top of Boxed, open a small panel: contact support for the Mac app, and a QR code for the iPhone test version. The code is drawn in the browser.
