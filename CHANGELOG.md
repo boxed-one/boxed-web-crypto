@@ -2,6 +2,11 @@
 
 Security-relevant changes to the code in this repository, newest first. Each release has a tag like `web-YYYY.MM.DD` and a signed manifest on its GitHub release. Changes that don't touch security (layout, wording, colours) aren't listed. Dates are written YYYY-MM-DD. Each release links its signed manifest (`manifest.txt` and `manifest.txt.sig` on the GitHub release for its tag). The manifest covers every file, so `sh verify.sh` shows any change.
 
+## web-2026.12.29.3 (2026-12-29)
+
+- The guide's Account page says what happens to free accounts nobody uses. No script or style sheet changed.
+- No changes to how files are encrypted.
+
 ## web-2026.12.29.2 (2026-12-29)
 
 - A file opened from Favorites or the folder tree said "Not encrypted" in its details when the page didn't know yet. The files were encrypted; only the label was wrong. The page now asks first, and says nothing about encryption until it knows.
