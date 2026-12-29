@@ -7,6 +7,9 @@
  * link, isn't shown. A file is fetched only after this visit is counted (download), and only if the address the server
  * hands out is for the very object sealed in the item (a changed or swapped file is refused); its contents are then
  * checked as they're decrypted. Download all uses js/bulk-download.js (a folder on disk, or a ZIP).
+ *
+ * A link to several picked things (info says is_set) opens the same way: the items sealed with no parent are the things
+ * picked, under a top this page makes itself ('set'). Its gallery, viewer and Select are js/set-link-page.js.
  */
 (function () {
   'use strict';
@@ -35,26 +38,41 @@
     return out;
   }
 
+  const PHOTO = /\.(jpe?g|png|gif|webp|avif|bmp|heic|heif)$/i;
+  const VIDEO = /\.(mp4|m4v|mov|webm)$/i;
+  /** 'photo', 'video' or null, by the name the owner gave it */
+  const looks = (item) => (item.kind !== 'file' ? null : PHOTO.test(String(item.name)) ? 'photo' : VIDEO.test(String(item.name)) ? 'video' : null);
+  const many = (n, one) => `${n.toLocaleString()} ${one}${n === 1 ? '' : 's'}`;
+  /** What was picked, in words: "11 photos and 1 video", "3 files", "6 items" */
+  function describe(items) {
+    const photos = items.filter((i) => looks(i) === 'photo').length, videos = items.filter((i) => looks(i) === 'video').length;
+    if (photos + videos === items.length) return [photos && many(photos, 'photo'), videos && many(videos, 'video')].filter(Boolean).join(' and ');
+    return many(items.length, items.some((i) => i.kind === 'folder') ? 'item' : 'file');
+  }
+
   const byName = (a, b) => (a.kind === b.kind ? 0 : a.kind === 'folder' ? -1 : 1)
     || String(a.name).localeCompare(String(b.name), undefined, { sensitivity: 'base', numeric: true }) || (a.id < b.id ? -1 : 1);
 
   /**
    * The folders as sealed: the one top folder (sealed with no parent), and under it everything whose sealed parent is
    * reachable from it. Returns {root, children: Map(folder id → sorted items), all: [the root and every reachable item], byId}.
+   * With isSet, everything sealed with no parent is under a top made here.
    */
-  function buildTree(opened) {
-    const tops = opened.filter((i) => i.kind === 'folder' && i.parent === null);
-    const root = tops.length === 1 ? tops[0] : null;
+  function buildTree(opened, isSet) {
+    const tops = opened.filter((i) => (isSet || i.kind === 'folder') && i.parent === null);
+    const root = isSet ? (tops.length ? { id: 'set', kind: 'folder', name: '', parent: null, isSet: true } : null) : tops.length === 1 ? tops[0] : null;
     const children = new Map();
     const all = [];
     const byId = new Map();
     if (!root) return { root: null, children, all, byId };
     const under = new Map();
     for (const item of opened) {
-      if (item === root || item.parent === null) continue;
-      if (!under.has(item.parent)) under.set(item.parent, []);
-      under.get(item.parent).push(item);
+      if (item === root || (item.parent === null && !isSet)) continue;
+      const parent = item.parent === null ? root.id : item.parent;
+      if (!under.has(parent)) under.set(parent, []);
+      under.get(parent).push(item);
     }
+    if (isSet) root.name = describe(under.get(root.id));
     const seen = new Set([root.id]);
     byId.set(root.id, root);
     all.push(root);
@@ -86,13 +104,17 @@
     return candidate;
   }
 
-  /** Where each file goes in a download of the whole link: {title, dirs, items: [{id, path, size, item}], totalBytes} */
-  function zipPlan(tree) {
+  /**
+   * Where each file goes in a download of the whole link: {title, dirs, items: [{id, path, size, item}], totalBytes}.
+   * With only (a Set of ids), just those; a folder in it brings everything inside.
+   */
+  function zipPlan(tree, only) {
     const dirs = [];
     const items = [];
-    const walk = (folderId, prefix) => {
+    const walk = (folderId, prefix, wanted) => {
       const taken = new Set();
       for (const item of tree.children.get(folderId) || []) {
+        if (wanted && !wanted.has(item.id)) continue;
         if (item.kind === 'folder') {
           const path = prefix + uniqueIn(taken, safeName(item.name));
           dirs.push(path);
@@ -102,14 +124,17 @@
         }
       }
     };
-    if (tree.root) walk(tree.root.id, '');
-    return { title: safeName(tree.root ? tree.root.name : 'Download'), dirs, items, totalBytes: items.reduce((s, i) => s + i.size, 0) };
+    if (tree.root) for (const from of only ? parentsOf(tree, only) : [tree.root.id]) walk(from, '', only || null);
+    return { title: safeName(!tree.root ? 'Download' : only ? many(only.size, 'item') : tree.root.name), dirs, items, totalBytes: items.reduce((s, i) => s + i.size, 0) };
   }
+
+  /** The folders the chosen things are in (all chosen from one folder on the page, so nearly always one) */
+  const parentsOf = (tree, only) => [...new Set([...only].map((id) => tree.byId.get(id)).filter(Boolean).map((i) => i.parent || tree.root.id))];
 
   /** Why Download all can't run in this browser, or null */
   function tooBig(totalBytes, canPickFolder, canPickFile) {
     if (totalBytes <= ZIP_MEMORY_LIMIT || canPickFolder || canPickFile) return null;
-    return 'This folder is over 2 GB, too big to save at once in this browser. Download the files one by one, or open the link in Chrome or Edge.';
+    return 'This is over 2 GB, too big to save at once in this browser. Download the files one by one, or open the link in Chrome or Edge.';
   }
 
   /** A note small enough to read on the page, as file links offer */
@@ -141,9 +166,10 @@
       throw Object.assign(new Error(code === 'invalid_or_expired' ? NOT_WORKING : (r.data.message || NOT_WORKING)), { code });
     }
     const linkId = Number(r.data.link_id);
-    const tree = buildTree(await openAll(key, linkId, r.data.items));
+    const isSet = r.data.is_set === true;
+    const tree = buildTree(await openAll(key, linkId, r.data.items), isSet);
     if (!tree.root) throw Object.assign(new Error('This link couldn\'t be opened. Check that you have the whole link, including everything after #.'), { code: 'no_open' });
-    return { token, linkId, key, tree, counted: !!r.data.counted, signedIn: !!r.data.signed_in };
+    return { token, linkId, key, tree, isSet, limited: r.data.limited !== false, counted: !!r.data.counted, signedIn: !!r.data.signed_in };
   }
 
   /** Counts this visit toward the link's download limit, once */
@@ -160,9 +186,11 @@
 
   /** A short address for one file, checked to be for the object sealed in its item: {url, metadata} */
   // An address for one piece of a file; without from and to, the first piece, which is all of a small file
-  async function fileUrl(view, item, from, to) {
-    await count(view);
-    const r = await post('file_url', { token: view.token, item_id: item.item_id, ...(from === undefined ? { lock: 1 } : { from, to }) });
+  // look: to draw a picture on the page, which isn't a download; the server allows it only for several things sent
+  // together, on a link without a download limit
+  async function fileUrl(view, item, from, to, look) {
+    if (!look) await count(view);
+    const r = await post('file_url', { token: view.token, item_id: item.item_id, ...(look && !view.counted ? { look: 1 } : {}), ...(from === undefined ? { lock: 1 } : { from, to }) });
     if (r.status === 404) throw Object.assign(new Error('This file is no longer in the link.'), { permanent: true });
     if (r.status === 409) throw Object.assign(new Error('This file is being updated. Try again later.'), { permanent: true });
     if (r.status !== 200 || !r.data.success || !r.data.url) throw window.BoxedChunked.noLink(r.data, 'Could not get this file. Try again.');
@@ -187,15 +215,15 @@
   const fromB64 = (s) => K().fromB64(s);
 
   /** One file's decrypted bytes in order to write(); each piece is checked as it's decrypted */
-  async function streamItem(view, item, write, signal, onBytes) {
-    const first = await fileUrl(view, item);
+  async function streamItem(view, item, write, signal, onBytes, look) {
+    const first = await fileUrl(view, item, undefined, undefined, look);
     const raw = await fileKeyRaw(view, item);
     try {
       const key = await crypto.subtle.importKey('raw', raw, { name: 'AES-GCM' }, false, ['decrypt']);
       const metadata = first.metadata;
       if (window.BoxedChunked && window.BoxedChunked.isChunked(metadata)) {
         await window.BoxedChunked.decryptStream({
-          getUrl: window.BoxedChunked.linkSource(first, async (host, from, to) => (await fileUrl(view, item, from, to)).url),
+          getUrl: window.BoxedChunked.linkSource(first, async (host, from, to) => (await fileUrl(view, item, from, to, look)).url),
           key, metadata, signal, onProgress: onBytes || (() => {}), onChunk: async (plain) => write(new Uint8Array(plain)),
         });
         return;
@@ -218,17 +246,19 @@
     }
   }
 
-  /** A whole (small) file, for notes and tests */
-  async function readFile(view, item) {
+  /** A whole (small) file, for notes, pictures and tests */
+  async function readFile(view, item, { signal, look } = {}) {
     const parts = [];
-    await streamItem(view, item, async (bytes) => { parts.push(bytes); });
+    await streamItem(view, item, async (bytes) => { parts.push(bytes); }, signal, undefined, look);
     const out = new Uint8Array(parts.reduce((s, p) => s + p.length, 0));
     let at = 0;
     for (const p of parts) { out.set(p, at); at += p.length; }
     return out;
   }
 
-  const api = { openAll, buildTree, zipPlan, tooBig, noteAction, load, count, fileUrl, streamItem, readFile, safeName };
+  const typeFor = (name) => (window.BoxedNames && window.BoxedNames.typeForName ? window.BoxedNames.typeForName(name) : null) || 'application/octet-stream';
+
+  const api = { looks, describe, typeFor, openAll, buildTree, zipPlan, tooBig, noteAction, load, count, fileUrl, streamItem, readFile, safeName };
   window.BoxedFolderLinkLanding = api;
 
   // ------------------------------------------------------------------------------------------- the page
@@ -242,7 +272,7 @@
     const i = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)));
     return `${(bytes / 1024 ** i).toFixed(i ? 1 : 0)} ${units[i]}`;
   }
-  const typeFor = (name) => (window.BoxedNames && window.BoxedNames.typeForName ? window.BoxedNames.typeForName(name) : null) || 'application/octet-stream';
+  api.formatBytes = formatBytes;
 
   function start() {
     const root = document.getElementById('folder-link-root');
@@ -259,30 +289,33 @@
     // The key stays in the address only as long as needed: it's in this page's memory from here on
     const hash = window.location.hash;
     let view = null;
-    let current = null;
+    let page = null; // js/set-link-page.js, for several things sent together
 
     function show(folderId) {
-      current = folderId;
       note.hidden = true;
       note.innerHTML = '';
       const path = [];
-      for (let f = view.tree.byId.get(folderId); f; f = f.parent ? view.tree.byId.get(f.parent) : null) path.unshift(f);
+      for (let f = view.tree.byId.get(folderId); f; f = f === view.tree.root ? null : view.tree.byId.get(f.parent || view.tree.root.id)) path.unshift(f);
       crumbs.innerHTML = path.map((f, i) => i === path.length - 1
         ? `<span aria-current="page">${esc(f.name)}</span>`
         : `<button type="button" data-open="${esc(f.id)}">${esc(f.name)}</button><span aria-hidden="true">/</span>`).join('');
       const items = view.tree.children.get(folderId) || [];
+      if (page && page.gallery(folderId, items)) return;
       list.innerHTML = items.length ? items.map((item) => {
+        const pick = page ? page.pick(item) : '';
         if (item.kind === 'folder') {
           const n = (view.tree.children.get(item.id) || []).length;
-          return `<li class="fl-row"><button type="button" class="fl-name" data-open="${esc(item.id)}"><span class="visit-tile"><i class="fa-solid fa-folder" aria-hidden="true"></i></span><span class="fl-text" title="${esc(item.name)}">${esc(item.name)}</span></button><span class="fl-meta">${n.toLocaleString()} item${n === 1 ? '' : 's'}</span></li>`;
+          return `<li class="fl-row">${pick}<button type="button" class="fl-name" data-open="${esc(item.id)}"><span class="visit-tile"><i class="fa-solid fa-folder" aria-hidden="true"></i></span><span class="fl-text" title="${esc(item.name)}">${esc(item.name)}</span></button><span class="fl-meta">${n.toLocaleString()} item${n === 1 ? '' : 's'}</span></li>`;
         }
         const updating = item.state !== 'ok';
         const read = noteAction(item);
-        return `<li class="fl-row"><span class="fl-name"><span class="visit-tile"><i class="fa-regular fa-file" aria-hidden="true"></i></span><span class="fl-text" title="${esc(item.name)}">${esc(item.name)}</span></span>
+        const see = page && !updating && looks(item) ? 'button' : 'span';
+        return `<li class="fl-row">${pick}<${see} class="fl-name"${see === 'button' ? ` type="button" data-view="${esc(item.id)}"` : ''}><span class="visit-tile"${see === 'button' ? ` data-pic="${esc(item.id)}"` : ''}><i class="fa-regular fa-file" aria-hidden="true"></i></span><span class="fl-text" title="${esc(item.name)}">${esc(item.name)}</span></${see}>
           <span class="fl-meta">${updating ? 'Being updated' : esc(formatBytes(item.size))}</span>
           <span class="fl-acts">${read && !updating ? `<button type="button" class="fl-btn" data-read="${esc(item.id)}">${esc(read)}</button>` : ''}
           <button type="button" class="fl-btn" data-get="${esc(item.id)}"${updating ? ' disabled' : ''} aria-label="Download ${esc(item.name)}"><i class="fa-solid fa-download" aria-hidden="true"></i></button></span></li>`;
       }).join('') : '<li class="fl-empty">This folder is empty.</li>';
+      if (page) page.drawn(items);
     }
 
     async function getOne(item, button) {
@@ -335,8 +368,9 @@
       }
     }
 
-    async function getAll() {
-      const plan = zipPlan(view.tree);
+    /** Everything, or only the ids given (one file on its own is saved as it is) */
+    async function getAll(only) {
+      const plan = zipPlan(view.tree, only || null);
       if (!plan.items.length) { say('There are no files to download here.', true); return; }
       const why = tooBig(plan.totalBytes, typeof window.showDirectoryPicker === 'function', typeof window.showSaveFilePicker === 'function');
       if (why) { say(why, true); return; }
@@ -361,13 +395,13 @@
       const read = e.target.closest('[data-read]');
       if (read) readNote(view.tree.byId.get(read.getAttribute('data-read')), read);
     });
-    allBtn.addEventListener('click', getAll);
+    allBtn.addEventListener('click', () => getAll());
 
     (async () => {
       try {
         view = await load(token, hash);
       } catch (error) {
-        title.textContent = error.code === 'account_required' ? 'Sign in to open this folder' : 'This link can\'t be opened';
+        title.textContent = error.code === 'account_required' ? `Sign in to open ${root.dataset.set ? 'these files' : 'this folder'}` : 'This link can\'t be opened';
         say(error.message, true);
         if (error.code === 'account_required') {
           const a = document.getElementById('fl-sign-in');
@@ -382,9 +416,11 @@
       const bytes = files.reduce((s, i) => s + i.size, 0);
       title.textContent = view.tree.root.name;
       document.title = `${view.tree.root.name} - Boxed`;
-      summary.textContent = `${files.length.toLocaleString()} file${files.length === 1 ? '' : 's'}, ${formatBytes(bytes)}. Files are decrypted in your browser.`;
+      if (view.isSet) summary.textContent = `${formatBytes(bytes)} shared with you${view.limited ? '. Opening one counts as a download' : ''}`;
+      else summary.textContent = `${files.length.toLocaleString()} file${files.length === 1 ? '' : 's'}, ${formatBytes(bytes)}. Files are decrypted in your browser.`;
       allBtn.hidden = !files.length;
       say('');
+      if (view.isSet && window.BoxedSetPage) page = window.BoxedSetPage.start(view, { root, list, crumbs, allBtn, say, show, getOne, getAll });
       show(view.tree.root.id);
     })();
   }

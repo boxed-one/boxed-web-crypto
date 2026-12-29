@@ -118,6 +118,8 @@ All files in `web/js/` are served by boxed.one unmodified.
 | `web/js/folder-links.js` | Making and updating folder links in the owner's browser: which files it vouches for, and the owner's copy of the link key |
 | `web/js/link-preview.js` | The preview on a download link's page: hands the decrypted file once to a sealed-off frame (no network, no access to the page or the key), and checks what the frame may say |
 | `web/js/folder-link-landing.js` | The folder link's page: opens the items, builds the folders from what was sealed, and checks each file before and while it's decrypted |
+| `web/js/set-links.js` | One link for several picked files and folders: seals exactly what was picked, and refuses an answer from the server about anything else |
+| `web/js/set-link-page.js` | The gallery and viewer on that link's page: pictures are made in the browser from the decrypted, checked files |
 | `web/js/device-seal.js` | Sealing a key package to a computer that signs in with `boxed login` |
 | `web/js/form-seal.js` | Sealing form answers and signatures for the form's owner |
 | `web/js/inbox-link-secret.js` | The secret in an Inbox link's address, used to confirm where a file came from |

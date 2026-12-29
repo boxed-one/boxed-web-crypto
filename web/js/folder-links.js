@@ -146,8 +146,9 @@
     const raw = new Uint8Array(await crypto.subtle.exportKey('raw', kFile));
     try {
       return {
-        kind, id: Number(row.id), parent: Number(row.folder_id), stored_name: row.stored_name,
-        sealed: await key.sealItem(kLink, linkId, `f${row.id}`, { name: row.name, parent: `d${row.folder_id}`, stored_name: row.stored_name }),
+        // A file picked by itself (js/set-links.js) has no folder in the link
+        kind, id: Number(row.id), parent: row.folder_id === null ? null : Number(row.folder_id), stored_name: row.stored_name,
+        sealed: await key.sealItem(kLink, linkId, `f${row.id}`, { name: row.name, parent: row.folder_id === null ? null : `d${row.folder_id}`, stored_name: row.stored_name }),
         key: await key.lockFileKey(kLink, linkId, `f${row.id}`, raw),
       };
     } finally {
@@ -536,6 +537,7 @@
   // Which of the owner's folders have a link, for the folder menu (Create or Manage). Filled by load(); a menu opened
   // before it's filled says Create, and the dialog then finds the link and offers to manage or finish it.
   let linked = null;
+  let sets = []; // links to several picked things (js/set-links.js): of no folder, so never in linked
   let whole = false; // the server's list arrived, so a folder that isn't in it has no link
   // My Files redraws its Link tags on folders when this changes (bxSyncFolderLinkTags)
   const changed = () => {
@@ -545,7 +547,8 @@
   };
   async function load() {
     const data = await call('list');
-    linked = new Map(data.links.map((l) => [Number(l.folder_id), l]));
+    linked = new Map(data.links.filter((l) => !l.is_set).map((l) => [Number(l.folder_id), l]));
+    sets = data.links.filter((l) => l.is_set);
     whole = true;
     changed();
     return data.links;
@@ -574,7 +577,9 @@
     changed();
   }
 
-  window.BoxedFolderLinks = { create, finishDraft, addItems, putIn, takeOut, contents, around, review, leaveOut, autoAdd, afterUpload, afterAdded, afterSave, setMode, urlFor, call, load, linkFor, hasLink, any, remember, forget, MAX_FILES, MAX_FOLDERS };
+  window.BoxedFolderLinks = { create, finishDraft, addItems, putIn, takeOut, contents, around, review, leaveOut, autoAdd, afterUpload, afterAdded, afterSave, setMode, urlFor, call, load, linkFor, hasLink, any, remember, forget, MAX_FILES, MAX_FOLDERS,
+    // for js/set-links.js, which makes links to several picked things with the same pieces
+    sets: () => sets, itemsChanged, inner: { sealForOwner, linkUrl, linkKeyFor, send, lockedName, inLinkNow, withInside } };
 
   /**
    * Files this account shares with people reach them by themselves (js/shares.js). Once that's done, says so; anything

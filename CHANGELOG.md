@@ -2,6 +2,13 @@
 
 Security-relevant changes to the code in this repository, newest first. Each release has a tag like `web-YYYY.MM.DD` and a signed manifest on its GitHub release. Changes that don't touch security (layout, wording, colours) aren't listed. Dates are written YYYY-MM-DD. Each release links its signed manifest (`manifest.txt` and `manifest.txt.sig` on the GitHub release for its tag). The manifest covers every file, so `sh verify.sh` shows any change.
 
+## web-2026.12.28.6 (2026-12-28)
+
+- One download link can hold several picked files and folders. New `web/js/set-links.js` and `web/js/set-link-page.js`. It works like a folder link: the owner's browser makes a random 32-byte link key, seals each name and file key with it, and the key is only in the part of the address after `#`, which browsers don't send. The browser checks that the server's answer holds only what was picked.
+- Several files can be shared with people at once. Each file still gets its own share and its own keys; a random code only groups them on the page.
+- Before a photo or video gets its first link or share, the browser checks whether it says where it was taken, and offers to send a copy without that. The check and the copy are made in the browser.
+- No changes to how files are encrypted.
+
 ## web-2026.12.25 (2026-12-25)
 
 - New design for the homepage and all public pages: sign-in, sign-up, account setup, resets, download links, folder links, request links, contact and policies. How they encrypt is unchanged.

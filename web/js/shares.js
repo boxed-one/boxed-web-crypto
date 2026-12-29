@@ -1257,7 +1257,7 @@
     }
 
     /** Makes a file or folder a share (or finds its existing share), then prepares it. Returns the share. */
-    async function shareItem(rootType, rootId, onProgress, kind = 'share') {
+    async function shareItem(rootType, rootId, onProgress, kind = 'share', batch = null) {
         if (!window.BoxedNames.active()) throw new Error('Turn on encrypted names in Settings before sharing.');
         const priv = await privateKeyOrAsk();
         if (!priv) throw Object.assign(new Error('Unlock Boxed to share.'), { needsKey: true });
@@ -1270,7 +1270,7 @@
         let created;
         try {
             const draft = { root_type: rootType, root_id: Number(rootId), owner_id: me.id };
-            const body = { root_type: rootType, root_id: Number(rootId), kind, wrapped_key: await sealOwnCopy(draft, 1, raw) };
+            const body = { root_type: rootType, root_id: Number(rootId), kind, wrapped_key: await sealOwnCopy(draft, 1, raw), ...(batch ? { batch } : {}) };
             try {
                 created = await api('create', body);
             } catch (error) {
@@ -1601,10 +1601,49 @@
 
     // ---- Inviting -------------------------------------------------------------------------------------------------
 
-    async function invite(shareId, email, role = 'viewer', rootName = '') {
+    async function invite(shareId, email, role = 'viewer', rootName = '', batch = null) {
+        return inviteUser(shareId, await findPerson(email), role, rootName, batch);
+    }
+
+    /** The account at this exact address, its keys checked against the ones known here */
+    async function findPerson(email) {
         const { user } = await api('lookup', { email });
         if (!Number.isInteger(user.id) || addressOf(user.email) !== addressOf(email)) throw untrusted("the account found isn't the one at the address typed");
         await checkKey(user);
+        return user;
+    }
+
+    const TOGETHER = 100;
+    /**
+     * Shares several files with the same people: a share for each file, marked as one batch, so everyone sees one row and
+     * gets one notice. Each person is looked up once. files: [id], people: [{email, role}]. One that is shared already
+     * gets the new people too and stays a row of its own. Returns {batch, done: [file ids], failed: [{id, message}]}.
+     */
+    async function shareTogether(files, people, onProgress) {
+        if (files.length > TOGETHER) throw new Error(`You can share up to ${TOGETHER} files at once.`);
+        const found = [];
+        for (const p of people) found.push({ user: await findPerson(p.email), role: p.role || 'viewer' });
+        const batch = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
+        const out = { batch, done: [], failed: [] };
+        for (const [i, id] of files.entries()) {
+            if (onProgress) onProgress({ done: i, total: files.length });
+            try {
+                const share = await shareItem('file', id, null, 'share', batch);
+                for (const { user, role } of found) {
+                    try { await inviteUser(share.id, user, role, '', batch); } catch (e) { if (!(e.status === 409 && /already have access/.test(e.message))) throw e; }
+                }
+                out.done.push(Number(id));
+            } catch (e) {
+                // Locked part way: the rest would all ask for the key
+                if (e.needsKey) throw e;
+                out.failed.push({ id: Number(id), message: e.message });
+            }
+        }
+        if (onProgress) onProgress({ done: files.length, total: files.length });
+        return out;
+    }
+
+    async function inviteUser(shareId, user, role = 'viewer', rootName = '', batch = null) {
         await mine(true);
         const share = findShare(shareId);
         if (!share) throw new Error('Please refresh the page and try again.');
@@ -1620,7 +1659,7 @@
                 root_name: await window.BoxedNames.sealForRecipient(user.public_key, rootName || 'Shared folder') });
         } else {
             const { raw, commit } = await keysFor(share.id, share.key_version);
-            await api('invite', { share: share.id, user_id: user.id, role, member_list: memberList,
+            await api('invite', { share: share.id, user_id: user.id, role, member_list: memberList, ...(batch ? { batch } : {}),
                 wrapped_key: await makeLetter(share, share.key_version, person, role, raw, commit, listVersion) });
         }
         await noteSigned(share, memberList);
@@ -2467,7 +2506,7 @@
         get unsharing() { return Promise.allSettled([...unshareRuns.values()]); },
         uploadInto, uploadTreeInto, createFolderIn, renameIn, trashIn, rotate, checkMemberUpload, checkUploadSigner, isOwnShare, openSharePub, ensureKeyPair, removeMember, vouchShare, changeRole, createTeamFolder, makeTeamFolder, stopSharing, myKeys,
         api, mine, findShare, keysFor, placeShare, nameKeyFor, isShareGrant, unwrapGrant, wrapFileKey, openName, prepare, shareItem, thumbsFor, fillThumbs, isThumbType,
-        fingerprint, safetyCode, checkKey, markVerified, verifiedState, invite, catchUp, scheduleCatchUp, forget, forgetShare, sharePrivateKey, dialogOpened, dialogClosed, heldNotice, reviewHeld, waitingIn, placesIn, adoptWaiting, sealRoleName,
+        fingerprint, safetyCode, checkKey, markVerified, verifiedState, invite, shareTogether, TOGETHER, catchUp, scheduleCatchUp, forget, forgetShare, sharePrivateKey, dialogOpened, dialogClosed, heldNotice, reviewHeld, waitingIn, placesIn, adoptWaiting, sealRoleName,
         ensureTokenShare, tokenLabel, makeInviteLink, readInvite, confirmJoiners, linkNotes, saveLinkNotes, spaceNotes, saveSpaceNote,
         ROLES: { viewer: 'Viewer', editor: 'Editor', uploader: 'Uploader', admin: 'Admin' },
     };
