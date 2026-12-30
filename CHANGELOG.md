@@ -2,6 +2,13 @@
 
 Security-relevant changes to the code in this repository, newest first. Each release has a tag like `web-YYYY.MM.DD` and a signed manifest on its GitHub release. Changes that don't touch security (layout, wording, colours) aren't listed. Dates are written YYYY-MM-DD. Each release links its signed manifest (`manifest.txt` and `manifest.txt.sig` on the GitHub release for its tag). The manifest covers every file, so `sh verify.sh` shows any change.
 
+## web-2026.12.30.2 (2026-12-30)
+
+- The website's footer and phone menu link to the status page, status.boxed.one. It's a separate site and isn't covered by this manifest.
+- The homepage gives the right length for the free 100 GB on a new account: 30 days.
+- The guide says that approving sign-ins turns off on a phone when it signs out.
+- No changes to how files are encrypted.
+
 ## web-2026.12.30 (2026-12-30)
 
 - The plans and prices have their own page, Upgrade your storage. Nothing can be bought yet; it offers a support ticket instead.
