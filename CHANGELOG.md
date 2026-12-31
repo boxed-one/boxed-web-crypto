@@ -2,6 +2,11 @@
 
 Security-relevant changes to the code in this repository, newest first. Each release has a tag like `web-YYYY.MM.DD` and a signed manifest on its GitHub release. Changes that don't touch security (layout, wording, colours) aren't listed. Dates are written YYYY-MM-DD. Each release links its signed manifest (`manifest.txt` and `manifest.txt.sig` on the GitHub release for its tag). The manifest covers every file, so `sh verify.sh` shows any change.
 
+## web-2026.12.31.2 (2026-12-31)
+
+- The homepage has a strip that links to r/boxedstorage on Reddit. It's a plain link: nothing is loaded from Reddit. Closing it is remembered in your browser only, and the cookies page says so.
+- No changes to how files are encrypted.
+
 ## web-2026.12.31 (2026-12-31)
 
 - After 30 days over the storage limit, the oldest earlier versions of files are deleted before any file moves to Trash. The storage page, the homepage and the guides say so.
