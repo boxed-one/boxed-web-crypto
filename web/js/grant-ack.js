@@ -89,7 +89,7 @@
 .bx-ack.is-out .bx-ack-panel{animation:bx-ack-sink .16s ease-in both}
 .bx-ack-panel:focus{outline:none}
 .bx-ack-head{display:flex;gap:14px;align-items:flex-start}
-.bx-ack-icon{flex:none;width:40px;height:40px;border-radius:12px;display:flex;align-items:center;justify-content:center;background:oklch(0.95 0.04 165);color:oklch(0.42 0.09 165);font-size:17px}
+.bx-ack-icon{flex:none;width:40px;height:40px;border-radius:12px;display:flex;align-items:center;justify-content:center;background:var(--bx-tint,#e8f3ee);color:var(--bx-accent,#2f7d5b);font-size:17px}
 .bx-ack-text{min-width:0}
 .bx-ack-title{margin:2px 0 6px;font-size:17px;line-height:1.3;font-weight:600;letter-spacing:-.005em;color:var(--bx-ink,#1f2328);overflow-wrap:anywhere}
 .bx-ack-name{margin:0 0 8px;font-size:13px;line-height:1.4;color:var(--bx-muted,#6b7079);overflow-wrap:anywhere}
@@ -99,13 +99,13 @@
 .bx-ack-more[hidden]{display:none}
 .bx-ack-more label{display:flex;gap:8px;align-items:center;margin-top:8px;cursor:pointer;color:var(--bx-ink,#1f2328)}
 .bx-ack-more label[hidden]{display:none}
-.bx-ack-more input{width:16px;height:16px;margin:0;accent-color:oklch(0.62 0.11 165)}
+.bx-ack-more input{width:16px;height:16px;margin:0;accent-color:var(--bx-accent,#2f7d5b)}
 .bx-ack-row{display:flex;justify-content:flex-end;gap:8px;margin-top:20px}
 .bx-ack-btn{display:inline-flex;align-items:center;justify-content:center;min-height:38px;padding:0 16px;border-radius:10px;font:inherit;font-size:14px;font-weight:600;line-height:1;cursor:pointer;white-space:nowrap;transition:background .12s,filter .12s}
 .bx-ack-btn:focus-visible,.bx-ack-more input:focus-visible{outline:2px solid var(--bx-accent,#2f7d5b);outline-offset:2px}
 .bx-ack-btn.is-ghost{background:transparent;color:var(--bx-ink,#1f2328);border:1px solid var(--bx-line-2,#dcdfe4)}
 .bx-ack-btn.is-ghost:hover{background:var(--bx-raise,#f2f3f5)}
-.bx-ack-btn.is-primary{background:oklch(0.82 0.11 165);color:oklch(0.25 0.05 165);border:1px solid transparent;box-shadow:0 1px 2px rgba(15,23,42,.12)}
+.bx-ack-btn.is-primary{background:var(--bx-accent,#2f7d5b);color:var(--bx-accent-ink,#fff);border:1px solid transparent;box-shadow:0 1px 2px rgba(15,23,42,.12)}
 .bx-ack-btn.is-primary:hover{filter:brightness(.95)}
 html.bx-ack-open{overflow:hidden}
 @keyframes bx-ack-fade{from{opacity:0}to{opacity:1}}
