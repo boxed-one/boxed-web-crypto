@@ -180,8 +180,9 @@
     view.counted = true;
   }
 
-  function objectOf(url) {
-    try { return decodeURIComponent(new URL(url).pathname.split('/').pop() || ''); } catch (e) { return ''; }
+  // The whole name at the end of the address: it can have slashes in it (its region, or inbox/)
+  function isFor(url, storedName) {
+    try { return !!storedName && decodeURIComponent(new URL(url).pathname).endsWith('/' + storedName); } catch (e) { return false; }
   }
 
   /** A short address for one file, checked to be for the object sealed in its item: {url, metadata} */
@@ -194,7 +195,7 @@
     if (r.status === 404) throw Object.assign(new Error('This file is no longer in the link.'), { permanent: true });
     if (r.status === 409) throw Object.assign(new Error('This file is being updated. Try again later.'), { permanent: true });
     if (r.status !== 200 || !r.data.success || !r.data.url) throw window.BoxedChunked.noLink(r.data, 'Could not get this file. Try again.');
-    if (objectOf(r.data.url) !== item.stored_name) {
+    if (!isFor(r.data.url, item.stored_name)) {
       throw Object.assign(new Error('This isn\'t the file that was shared, so it wasn\'t opened.'), { permanent: true, isIntegrity: true });
     }
     let metadata = r.data.encryption_metadata;
