@@ -84,6 +84,8 @@ class InactivityLock {
             const data = await response.json();
             if (data.success) {
                 this.settings = data.settings;
+                // Harden Security: no thumbnails are kept in this browser (js/thumb-store.js)
+                if (data.settings && data.settings.harden_security && window.BoxedThumbStore) window.BoxedThumbStore.clear();
             }
         } catch (error) {
             console.error('Error loading inactivity settings:', error);

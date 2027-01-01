@@ -891,41 +891,56 @@
 
     const thumbUrls = new Map(); // "share:file" -> object URL, or null when there's none
 
-    /** Thumbnails for files of a share you're in or own: Map(file id -> object URL). Ones that don't open are left out. */
-    async function thumbsFor(shareId, ids) {
+    const THUMBS_A_CALL = 24, THUMB_CALLS = 3;
+
+    /**
+     * Thumbnails for files of a share you're in or own: Map(file id -> object URL). Ones that don't open are left out.
+     * They come in small groups, a few calls at once. each(urls): called with every group as it's here, so nothing waits for the
+     * rest. order(ids): which of the ones left come first, asked before every call; an empty list ends it.
+     * They're only ever in this page's memory, never kept in the browser as the account's own are (js/thumb-store.js): a share
+     * can be taken away while this browser is closed, and then nothing here would take them out.
+     */
+    async function thumbsFor(shareId, ids, { each, order } = {}) {
         const out = new Map();
-        const wanted = [];
+        let wanted = [], stopped = false;
         for (const id of ids.map(Number)) {
             const known = thumbUrls.get(`${shareId}:${id}`);
             if (known) out.set(id, known); else if (known === undefined) wanted.push(id);
         }
-        for (let at = 0; at < wanted.length; at += 120) {
-            const batch = wanted.slice(at, at + 120);
-            let data;
-            try { data = await api('thumbs', { share: Number(shareId), ids: batch }); } catch (e) { return out; }
-            // This page may not have loaded the share list yet, or loaded it before the key changed
-            let share = findShare(shareId);
-            if (!share || batch.some((id) => { const v = Number(((data.thumbs || {})[id] || {}).v); return v > Number(share.key_version); })) {
-                try { await mine(true); } catch (e) { /* keep what's known */ }
-                share = findShare(shareId);
-            }
-            const allowed = share ? (share.role === 'uploader' ? [0] : [share.key_version, share.prev_key_version].filter((v) => v !== null && v !== undefined).map(Number)) : [];
-            await Promise.all(batch.map(async (id) => {
-                const item = (data.thumbs || {})[id];
-                let url = null;
-                if (item && !allowed.includes(Number(item.v))) return; // under a key this page doesn't know of yet
-                if (item) {
-                    try {
-                        url = URL.createObjectURL(new Blob([await openThumb(shareId, item.v, id, item.t)], { type: 'image/jpeg' }));
-                    } catch (e) {
-                        // Keys still locked, or the share's key changed since: ask again next time rather than remember "none"
-                        return;
-                    }
+        if (each && out.size) each(new Map(out));
+        const next = async () => {
+            while (wanted.length && !stopped) {
+                if (order) wanted = order(wanted);
+                const batch = wanted.splice(0, THUMBS_A_CALL), got = new Map();
+                if (!batch.length) return;
+                let data;
+                try { data = await api('thumbs', { share: Number(shareId), ids: batch }); } catch (e) { stopped = true; return; }
+                // This page may not have loaded the share list yet, or loaded it before the key changed
+                let share = findShare(shareId);
+                if (!share || batch.some((id) => { const v = Number(((data.thumbs || {})[id] || {}).v); return v > Number(share.key_version); })) {
+                    try { await mine(true); } catch (e) { /* keep what's known */ }
+                    share = findShare(shareId);
                 }
-                thumbUrls.set(`${shareId}:${id}`, url);
-                if (url) out.set(id, url);
-            }));
-        }
+                const allowed = share ? (share.role === 'uploader' ? [0] : [share.key_version, share.prev_key_version].filter((v) => v !== null && v !== undefined).map(Number)) : [];
+                await Promise.all(batch.map(async (id) => {
+                    const item = (data.thumbs || {})[id];
+                    let url = null;
+                    if (item && !allowed.includes(Number(item.v))) return; // under a key this page doesn't know of yet
+                    if (item) {
+                        try {
+                            url = URL.createObjectURL(new Blob([await openThumb(shareId, item.v, id, item.t)], { type: 'image/jpeg' }));
+                        } catch (e) {
+                            // Keys still locked, or the share's key changed since: ask again next time rather than remember "none"
+                            return;
+                        }
+                    }
+                    thumbUrls.set(`${shareId}:${id}`, url);
+                    if (url) { out.set(id, url); got.set(id, url); }
+                }));
+                if (each && got.size) each(got);
+            }
+        };
+        await Promise.all(Array.from({ length: THUMB_CALLS }, next));
         return out;
     }
 
