@@ -2,6 +2,11 @@
 
 Security-relevant changes to the code in this repository, newest first. Each release has a tag like `web-YYYY.MM.DD` and a signed manifest on its GitHub release. Changes that don't touch security (layout, wording, colours) aren't listed. Dates are written YYYY-MM-DD. Each release links its signed manifest (`manifest.txt` and `manifest.txt.sig` on the GitHub release for its tag). The manifest covers every file, so `sh verify.sh` shows any change.
 
+## web-2027.01.01.6 (2027-01-01)
+
+- An upload of a folder with many folders in it makes up to 50 of them in one request. The browser still makes a proof of place for each folder by itself, and a folder whose parent can't be proven still gets none for its place.
+- No changes to how files are encrypted.
+
 ## web-2026.12.31.3 (2026-12-31)
 
 - A folder link now opens files that a request link put straight into that folder. The page checks that it was given the exact file sealed into the link. It compared only the last part of the file's stored name, so names with more than one part were refused. It now compares the whole name.

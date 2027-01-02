@@ -198,14 +198,23 @@
         return p ? p.uid : undefined;
     }
     const recent = new Map(); // folder id -> { at, uid }: many files go into one folder
-    async function targetOf(folderId) {
-        if (folderId === null || folderId === undefined || folderId === '' || Number(folderId) === 0) return null;
-        const key = Number(folderId);
-        const known = recent.get(key);
-        if (known && Date.now() - known.at < 20000) return known.uid;
-        const uid = await target(key, (await items([], [key])).folders);
-        if (uid) recent.set(key, { at: Date.now(), uid });
-        return uid;
+    async function targetOf(folderId) { return (await targetsOf([folderId]))[0]; }
+
+    /** targetOf for many, asked in one request, in the same order */
+    async function targetsOf(folderIds) {
+        const top = (id) => id === null || id === undefined || id === '' || Number(id) === 0;
+        const known = (key) => { const r = recent.get(key); return r && Date.now() - r.at < 20000 ? r.uid : null; };
+        const found = new Map(), ask = [];
+        for (const key of new Set(folderIds.filter((id) => !top(id)).map(Number))) { if (known(key)) found.set(key, known(key)); else ask.push(key); }
+        if (ask.length) {
+            const rows = (await items([], ask)).folders;
+            for (const key of ask) {
+                const uid = await target(key, rows);
+                if (uid) recent.set(key, { at: Date.now(), uid });
+                found.set(key, uid);
+            }
+        }
+        return folderIds.map((id) => (top(id) ? null : found.get(Number(id))));
     }
 
     // ---- Proofs for the page's own changes ----------------------------------------------------------------------------
@@ -278,6 +287,16 @@
         const put = (more) => { init.body = JSON.stringify({ ...body, ...more }); };
         const remember = (f, id) => { if (id && f && typeof f.owner_grant === 'string') uploads.set(String(id), { grant: f.owner_grant, sealed: f.encrypted_name || null, folder: f.folder_id ?? null }); };
 
+        if (file === 'create_folder_handler' && Array.isArray(body.folders)) {
+            const parents = await targetsOf(body.folders.map((f) => f.parentId ?? null));
+            const folders = await Promise.all(body.folders.map(async (f, i) => {
+                const proof = f.encrypted_name && !f.proof ? await make('folder', { parentUid: parents[i], sealed: f.encrypted_name }) : null;
+                return proof ? { ...f, proof } : f;
+            }));
+            put({ folders });
+            const names = await Promise.all(folders.map((f) => (f.encrypted_name ? openName(f.encrypted_name) : null)));
+            return (data) => { ((data && data.results) || []).forEach((r, i) => { const id = r && r.success && r.folder && r.folder.id; if (id && names[i] != null) seen('folder', id, names[i]); }); };
+        }
         if (file === 'create_folder_handler') {
             if (!body.encrypted_name || body.proof) return null;
             const proof = await make('folder', { parentUid: await targetOf(body.parentId ?? null), sealed: body.encrypted_name });
