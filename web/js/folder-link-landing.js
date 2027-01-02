@@ -189,19 +189,19 @@
   // An address for one piece of a file; without from and to, the first piece, which is all of a small file
   // look: to draw a picture on the page, which isn't a download; the server allows it only for several things sent
   // together, on a link without a download limit
-  async function fileUrl(view, item, from, to, look) {
+  async function fileUrl(view, item, from, to, look, parts = window.BoxedChunked.PARTS) {
     if (!look) await count(view);
-    const r = await post('file_url', { token: view.token, item_id: item.item_id, ...(look && !view.counted ? { look: 1 } : {}), ...(from === undefined ? { lock: 1 } : { from, to }) });
+    const r = await post('file_url', { token: view.token, item_id: item.item_id, ...(look && !view.counted ? { look: 1 } : {}), ...(from === undefined ? { lock: 1 } : { from, to }), parts });
     if (r.status === 404) throw Object.assign(new Error('This file is no longer in the link.'), { permanent: true });
     if (r.status === 409) throw Object.assign(new Error('This file is being updated. Try again later.'), { permanent: true });
     if (r.status !== 200 || !r.data.success || !r.data.url) throw window.BoxedChunked.noLink(r.data, 'Could not get this file. Try again.');
-    if (!isFor(r.data.url, item.stored_name)) {
+    if (![r.data.url, ...(r.data.parts || []).map((p) => p.url)].every((url) => isFor(url, item.stored_name))) {
       throw Object.assign(new Error('This isn\'t the file that was shared, so it wasn\'t opened.'), { permanent: true, isIntegrity: true });
     }
     let metadata = r.data.encryption_metadata;
     if (typeof metadata === 'string') { try { metadata = JSON.parse(metadata); } catch (e) { metadata = null; } }
     if (!metadata) throw Object.assign(new Error('This file is missing its encryption details.'), { permanent: true });
-    return { url: r.data.url, from: r.data.from, to: r.data.to, metadata };
+    return { url: r.data.url, from: r.data.from, to: r.data.to, parts: r.data.parts, metadata };
   }
 
   async function fileKeyRaw(view, item) {
@@ -224,7 +224,7 @@
       const metadata = first.metadata;
       if (window.BoxedChunked && window.BoxedChunked.isChunked(metadata)) {
         await window.BoxedChunked.decryptStream({
-          getUrl: window.BoxedChunked.linkSource(first, async (host, from, to) => (await fileUrl(view, item, from, to, look)).url),
+          getUrl: window.BoxedChunked.linkSource(first, (host, from, to, parts) => fileUrl(view, item, from, to, look, parts || 1)),
           key, metadata, signal, onProgress: onBytes || (() => {}), onChunk: async (plain) => write(new Uint8Array(plain)),
         });
         return;
@@ -329,7 +329,7 @@
         raw.fill(0);
         if (window.BoxedChunked && window.BoxedChunked.isChunked(first.metadata)) {
           const saved = await window.BoxedChunked.downloadFile({
-            getUrl: window.BoxedChunked.linkSource(first, async (host, from, to) => (await fileUrl(view, item, from, to)).url),
+            getUrl: window.BoxedChunked.linkSource(first, (host, from, to, parts) => fileUrl(view, item, from, to, undefined, parts || 1)),
             key, metadata: first.metadata, fallbackName: item.name, type: typeFor(item.name),
             onProgress: (done) => say(`Downloading ${item.name}… ${Math.round((done / Math.max(1, first.metadata.originalSize)) * 100)}%`),
           });

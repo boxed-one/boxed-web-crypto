@@ -2,6 +2,12 @@
 
 Security-relevant changes to the code in this repository, newest first. Each release has a tag like `web-YYYY.MM.DD` and a signed manifest on its GitHub release. Changes that don't touch security (layout, wording, colours) aren't listed. Dates are written YYYY-MM-DD. Each release links its signed manifest (`manifest.txt` and `manifest.txt.sig` on the GitHub release for its tag). The manifest covers every file, so `sh verify.sh` shows any change.
 
+## web-2027.01.02 (2027-01-02)
+
+- A download fetches each encrypted 16 MB piece in up to 4 parts at the same time, and folders fetch more files at once. The parts are joined first, then the whole piece is checked and decrypted as before, so a part that is missing, changed or out of order is refused.
+- Each part has an address of its own that works for exactly those bytes and for seconds only.
+- No changes to how files are encrypted.
+
 ## web-2027.01.01.7 (2027-01-01)
 
 - A file of up to 16 MB is stored in its final place as soon as the browser sends it, instead of being copied there afterwards. The address it's sent to takes one upload and refuses a second, so nobody can change the file with it. If the connection breaks, the browser sends the same encrypted file again and is told when it had already arrived.

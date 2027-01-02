@@ -10,10 +10,16 @@
     const IV_BYTES = 12;
     const OVERHEAD = IV_BYTES + 16; // IV + GCM tag
     const SAVE_PICKER_MIN_BYTES = 500 * 1024 * 1024;
-    // How many pieces download at once: found as the download runs by js/upload-pace.js where the page has it (4 to
-    // start, up to 6 per storage address), otherwise a steady 4
-    const PARALLEL_DOWNLOADS = 4;
-    // Decrypted pieces that may wait beyond the one being written, on top of those downloading
+    // A piece is fetched in this many parts at once (each at least PART_MIN), since one connection far from storage is slow
+    // however fast the line is. The server signs them all in one answer (includes/PieceLink.php). The same in every app.
+    const PARTS = 4;
+    const PART_MIN = 1024 * 1024;
+    // Browsers open at most 6 connections to one address. Counted for the whole page, so a link never waits in the
+    // browser's own queue until it has run out
+    const PER_HOST = 6;
+    // A link works for 10 seconds (includes/PieceLink.php). One that waited this long is asked for again
+    const LINK_FRESH_MS = 7000;
+    // Pieces that may wait, decrypted, beyond the one being written, on top of those downloading
     const EXTRA_CHUNKS_AHEAD = 4;
     // Seconds to wait before each retry, about 90 in total, so a short outage doesn't lose the download
     const RETRY_DELAYS = [1, 2, 4, 8, 15, 30, 30];
@@ -116,20 +122,37 @@
     // A link provider may answer with just the address, or { url, host: 'a'|'b', hosts: 1|2 } when the server can sign
     // for the storage host's second address
     function linkOf(answer) {
-        return typeof answer === 'string' ? { url: answer, host: 'a', hosts: 1 } : { url: answer.url, host: answer.host === 'b' ? 'b' : 'a', hosts: answer.hosts === 2 ? 2 : 1 };
+        return typeof answer === 'string' ? { url: answer, host: 'a', hosts: 1, parts: null }
+            : { url: answer.url, host: answer.host === 'b' ? 'b' : 'a', hosts: answer.hosts === 2 ? 2 : 1, parts: answer.parts };
     }
+
+    /** The parts to fetch for from..to: the server's, if together they are exactly those bytes, else one (an older server) */
+    function partsOf(link, from, to) {
+        const parts = Array.isArray(link.parts) ? link.parts.map((p) => ({ url: p.url, from: Number(p.from), to: Number(p.to) })) : [];
+        const whole = parts.length > 1 && parts[0].from === from && parts[parts.length - 1].to === to
+            && parts.every((p, i) => typeof p.url === 'string' && p.to >= p.from && (i === 0 || p.from === parts[i - 1].to + 1));
+        return whole ? parts : [{ url: link.url, from, to }];
+    }
+
+    // Connections open to each storage address, for every download on the page
+    const open = new Map();
+    const waitingForRoom = new Set();
+    const originOf = (url) => { try { return new URL(url).origin; } catch (e) { return ''; } };
+    const hasRoom = (origin) => (open.get(origin) || 0) < PER_HOST;
+    const enter = (origin) => open.set(origin, (open.get(origin) || 0) + 1);
+    const leave = (origin) => { open.set(origin, open.get(origin) - 1); [...waitingForRoom].forEach((look) => look()); };
 
     /**
      * The getUrl every download here takes: a new link for each piece, since a link lasts seconds and works for exactly the
-     * bytes it was made for (includes/PieceLink.php). ask(host, from, to) gets one from the server. first: the answer that
-     * came with the file's details, used once if it's for the piece that's wanted.
+     * bytes it was made for (includes/PieceLink.php). ask(host, from, to, parts) gets one from the server, with the same bytes
+     * in up to `parts` parts. first: the answer that came with the file's details, used once if it's for the piece that's wanted.
      */
     function linkSource(first, ask) {
         let next = first && first.url ? first : null;
-        return async (host, from, to) => {
+        return async (host, from, to, parts) => {
             const ready = next;
             next = null;
-            return ready && Number(ready.from) === from && Number(ready.to) === to ? ready : ask(host, from, to);
+            return ready && Number(ready.from) === from && Number(ready.to) === to ? ready : ask(host, from, to, parts);
         };
     }
 
@@ -140,8 +163,7 @@
         return Object.assign(new Error(a.message || fallback), { permanent });
     }
 
-    async function fetchRange(getUrl, metadata, start, size, signal, onBytes, link) {
-        const url = (link || linkOf(await getUrl('a', start, start + size - 1))).url;
+    async function fetchRange(url, metadata, start, size, signal, onBytes) {
         let response;
         try {
             response = await fetch(url, { signal, headers: { Range: `bytes=${start}-${start + size - 1}` } });
@@ -150,7 +172,7 @@
             throw error;
         }
         // A single-chunk file may legitimately come back whole
-        if (response.status !== 206 && !(response.status === 200 && metadata.chunkCount === 1)) {
+        if (response.status !== 206 && !(response.status === 200 && start === 0 && size === encryptedSize(metadata))) {
             throw Object.assign(new Error(`Storage responded ${response.status}`), { status: response.status });
         }
 
@@ -166,14 +188,40 @@
             }
             stored.set(value, position);
             position += value.length;
-            onBytes(position);
+            onBytes(value.length);
         }
         if (position !== size) throw new Error('Connection ended early');
         return stored;
     }
 
-    function fetchStoredChunk(getUrl, metadata, index, signal, onBytes, link) {
-        return fetchRange(getUrl, metadata, index * encryptedPartSize(metadata), encryptedChunkSize(metadata, index), signal, onBytes, link);
+    const encryptedSize = (metadata) => metadata.originalSize + metadata.chunkCount * OVERHEAD;
+
+    /** The stored bytes of one piece: [first, last] */
+    function storedRange(metadata, index) {
+        const from = index * encryptedPartSize(metadata);
+        return [from, from + encryptedChunkSize(metadata, index) - 1];
+    }
+
+    // Only asks for parts where there's enough in them
+    const partsWanted = (from, to) => Math.max(1, Math.min(PARTS, Math.floor((to - from + 1) / PART_MIN)));
+
+    /** One piece as it's stored, its parts fetched together */
+    async function fetchStoredChunk(getUrl, metadata, index, signal) {
+        const [from, to] = storedRange(metadata, index);
+        const parts = partsOf(linkOf(await getUrl('a', from, to, partsWanted(from, to))), from, to);
+        const stored = new Uint8Array(to - from + 1);
+        const stop = new AbortController();
+        const end = () => stop.abort();
+        if (signal) { if (signal.aborted) end(); else signal.addEventListener('abort', end, { once: true }); }
+        try {
+            await Promise.all(parts.map(async (part) => stored.set(await fetchRange(part.url, metadata, part.from, part.to - part.from + 1, stop.signal, () => {}), part.from - from)));
+        } catch (error) {
+            end(); // the other parts are no use without this one
+            throw error;
+        } finally {
+            if (signal) signal.removeEventListener('abort', end);
+        }
+        return stored;
     }
 
     async function decryptChecked(key, metadata, index, stored) {
@@ -187,143 +235,185 @@
     // One decrypted chunk, for previewing text
     async function fetchDecryptedChunk(getUrl, key, metadata, index, signal) {
         checkMetadata(metadata);
-        return decryptChecked(key, metadata, index, await fetchStoredChunk(getUrl, metadata, index, signal, () => {}));
+        return decryptChecked(key, metadata, index, await fetchStoredChunk(getUrl, metadata, index, signal));
     }
 
     /**
+     * Downloads several pieces at once, each in parts, decrypts each piece when all of it is here and hands them to onChunk
+     * strictly in order. getUrl(host, from, to, parts) returns fresh links for those bytes (linkSource above).
      * stillEncrypted: hand over each piece as it's stored, not opened (My Files, "Download encrypted copy").
-     * Downloads several chunks at once, decrypts each as it arrives and hands them to onChunk strictly in order.
-     * getUrl(host, from, to) returns a fresh link for those bytes (linkSource above).
      */
     async function decryptStream({ getUrl, key, metadata, onChunk, onProgress, signal, stillEncrypted = false }) {
         checkMetadata(metadata);
         const count = metadata.chunkCount;
         const controller = new AbortController();
-        const received = new Array(count).fill(0);
-        const ready = new Map();
-        let nextToFetch = 0;
+        // Every connection from the start: unlike an upload, nothing has to be read or encrypted first. Storage saying
+        // "slow down" or a dropped connection halves it (js/upload-pace.js)
+        const Pace = window.BoxedUploadPace;
+        const pace = Pace ? new Pace.UploadPace({ start: PER_HOST, max: PER_HOST })
+            : { limit: PER_HOST, max: PER_HOST, note() {}, done() {}, slowDown() { this.limit = Math.max(1, this.limit >> 1); } };
+        const isSlowDown = (error) => (Pace ? Pace.isSlowDown(error) : [0, 429, 503].includes(error.status));
+        let hosts = 1;
+        let slowed = false;
+        const load = { a: 0, b: 0 };   // parts waiting or moving at each address
+        const queue = [];              // parts with a link, in order
+        const ready = new Map();       // decrypted pieces waiting for their turn
+        let nextToAsk = 0;
         let nextToWrite = 0;
+        let asking = 0;
+        let active = 0;
+        let received = 0;
+        let partTook = 0;              // how long the last part took
         let writing = false;
-        let failure = null;
-        let waiting = [];
 
-        const wake = () => {
-            const resolvers = waiting;
-            waiting = [];
-            resolvers.forEach((resolve) => resolve());
-        };
-        const nextChange = () => new Promise((resolve) => waiting.push(resolve));
-        const fail = (error) => {
-            if (!failure) failure = error;
-            controller.abort();
-            wake();
-        };
-        if (signal) {
-            signal.addEventListener('abort', () => fail(new DOMException('Stopped', 'AbortError')), { once: true });
-        }
-        const report = () => {
-            if (!onProgress) return;
-            const bytes = received.reduce((sum, value) => sum + value, 0);
-            onProgress(Math.min(metadata.originalSize, bytes));
-        };
+        return new Promise((resolve, reject) => {
+            let over = false;
+            const finish = (error) => {
+                if (over) return;
+                over = true;
+                waitingForRoom.delete(look);
+                if (signal) signal.removeEventListener('abort', stopped);
+                if (error) { controller.abort(); reject(error); } else resolve();
+            };
+            const stopped = () => finish(new DOMException('Stopped', 'AbortError'));
+            const arrived = (bytes) => {
+                received += bytes;
+                if (onProgress) onProgress(Math.min(metadata.originalSize, received));
+            };
+            const wait = (attempt) => new Promise((done) => setTimeout(done, RETRY_DELAYS[attempt] * 1000));
 
-        const drain = async () => {
-            if (writing) return;
-            writing = true;
-            try {
-                while (!failure && ready.has(nextToWrite)) {
+            const drain = async () => {
+                if (writing) return;
+                writing = true;
+                while (!over && ready.has(nextToWrite)) {
                     const plain = ready.get(nextToWrite);
                     ready.delete(nextToWrite);
                     await onChunk(plain, nextToWrite);
                     nextToWrite++;
-                    wake();
+                    look();
                 }
-            } catch (error) {
-                fail(error);
-            } finally {
                 writing = false;
-            }
-        };
+                if (nextToWrite >= count) finish(); else look();
+            };
 
-        // How many at once (js/upload-pace.js where loaded), and which storage address each piece comes from: a
-        // browser opens at most 6 connections per host, so with two addresses up to 12 pieces can come at once
-        const Pace = window.BoxedUploadPace;
-        let hosts = 1;
-        const pace = Pace ? new Pace.UploadPace({ max: Pace.WEB_MAX })
-            : { limit: PARALLEL_DOWNLOADS, max: PARALLEL_DOWNLOADS, note() {}, done() {}, slowDown() {} };
-        const perHost = Pace ? Pace.WEB_MAX : PARALLEL_DOWNLOADS;
-        const load = { a: 0, b: 0 };
-        let active = 0;
-
-        const downloadChunk = async (index) => {
-            for (let attempt = 0; ; attempt++) {
-                let link = null;
-                try {
-                    await waitForConnection();
-                    received[index] = 0;
-                    const wanted = hosts > 1 && load.b < load.a ? 'b' : 'a';
-                    const from = index * encryptedPartSize(metadata);
-                    link = linkOf(await getUrl(wanted, from, from + encryptedChunkSize(metadata, index) - 1));
-                    load[link.host]++;
-                    if (link.hosts !== hosts && Pace) {
-                        hosts = link.hosts;
-                        pace.max = Pace.WEB_MAX * hosts;
-                        pace.limit = Math.min(pace.limit, pace.max);
+            // Links for one whole piece. They come back as parts for the queue
+            const askFor = async (index) => {
+                const [from, to] = storedRange(metadata, index);
+                const host = hosts > 1 && load.b < load.a ? 'b' : 'a';
+                const expected = partsWanted(from, to);
+                asking++;
+                load[host] += expected;
+                for (let attempt = 0; ; attempt++) {
+                    try {
+                        await waitForConnection();
+                        const link = linkOf(await getUrl(host, from, to, expected));
+                        if (over) return;
+                        if (link.hosts !== hosts) {
+                            hosts = link.hosts;
+                            pace.max = PER_HOST * hosts;
+                            pace.limit = slowed ? Math.min(pace.limit, pace.max) : pace.max;
+                        }
+                        const parts = partsOf(link, from, to);
+                        const piece = { index, from, left: parts.length, stored: null, size: to - from + 1 };
+                        load[host] -= expected;
+                        load[link.host] += parts.length;
+                        queue.push(...parts.map((part) => ({ ...part, piece, host: link.host, since: Date.now() })));
+                        queue.sort((x, y) => x.from - y.from);
+                        asking--;
+                        return look();
+                    } catch (error) {
+                        if (over) return;
+                        if (error.permanent || attempt >= RETRY_DELAYS.length || error.name === 'AbortError') return finish(error);
+                        if (isSlowDown(error)) { slowed = true; pace.slowDown(); }
+                        await wait(attempt);
                     }
-                    const stored = await fetchStoredChunk(getUrl, metadata, index, controller.signal, (bytes) => {
-                        received[index] = bytes;
-                        report();
-                    }, link);
-                    load[link.host]--;
-                    link = null;
-                    pace.done(stored.length);
-                    return stillEncrypted ? stored : await decryptChecked(key, metadata, index, stored);
-                } catch (error) {
-                    if (link) load[link.host]--;
-                    if (failure || error.isIntegrity || error.permanent || attempt >= RETRY_DELAYS.length) throw error;
-                    // Storage throttling or a dropped connection: fewer at once from here
-                    if (Pace && Pace.isSlowDown(error)) pace.slowDown();
-                    received[index] = 0;
-                    report();
-                    await new Promise((resolve) => setTimeout(resolve, RETRY_DELAYS[attempt] * 1000));
                 }
-            }
-        };
+            };
 
-        const worker = async () => {
-            while (!failure && nextToFetch < count) {
-                // Only as many at once as the pace allows; and stay close to what's been written, so a slow chunk
-                // can't make decrypted data pile up in memory
-                if (active >= pace.limit || nextToFetch >= nextToWrite + pace.limit + EXTRA_CHUNKS_AHEAD) {
-                    await nextChange();
-                    continue;
-                }
-                const index = nextToFetch++;
+            const fetchPart = async (part) => {
+                const { piece } = part;
+                const size = part.to - part.from + 1;
                 active++;
-                pace.note(active, count - nextToFetch);
+                let origin = originOf(part.url);
+                enter(origin);
+                let inside = true;
+                const out = () => { if (inside) { inside = false; leave(origin); } };
                 try {
-                    const plain = await downloadChunk(index);
-                    if (failure) return;
-                    ready.set(index, plain);
+                    for (let attempt = 0; ; attempt++) {
+                        let got = 0;
+                        try {
+                            if (Date.now() - part.since > LINK_FRESH_MS) {
+                                await waitForConnection();
+                                part.url = linkOf(await getUrl(part.host, part.from, part.to)).url;
+                                part.since = Date.now();
+                            }
+                            const began = Date.now();
+                            const bytes = await fetchRange(part.url, metadata, part.from, size, controller.signal, (n) => { got += n; if (!over) arrived(n); });
+                            if (over) return;
+                            partTook = Date.now() - began;
+                            if (size === piece.size) piece.stored = bytes;
+                            else {
+                                piece.stored = piece.stored || new Uint8Array(piece.size);
+                                piece.stored.set(bytes, part.from - piece.from);
+                            }
+                            break;
+                        } catch (error) {
+                            if (over) return;
+                            if (error.permanent || attempt >= RETRY_DELAYS.length) throw error;
+                            if (got) arrived(-got);
+                            part.since = 0; // whatever went wrong, the next try has a link of its own
+                            if (error.status === 403 && attempt === 0) continue; // it ran out on the way
+                            // Storage throttling or a dropped connection: fewer at once from here
+                            if (isSlowDown(error)) { slowed = true; pace.slowDown(); }
+                            await wait(attempt);
+                            if (over) return;
+                        }
+                    }
                 } catch (error) {
-                    fail(error);
-                    return;
+                    return finish(error);
                 } finally {
                     active--;
-                    pace.note(active, count - nextToFetch);
-                    wake();
+                    load[part.host]--;
+                    out();
                 }
-                await drain();
-            }
-        };
+                pace.done(size);
+                look();
+                if (--piece.left) return;
+                try {
+                    const stored = piece.stored;
+                    piece.stored = null;
+                    const plain = stillEncrypted ? stored : await decryptChecked(key, metadata, piece.index, stored);
+                    if (over) return;
+                    ready.set(piece.index, plain);
+                    await drain();
+                } catch (error) {
+                    finish(error);
+                }
+            };
 
-        // Enough workers for the most the pace could allow; the ones over its limit wait their turn
-        await Promise.all(Array.from({ length: Math.min(perHost * 2, count) }, worker));
-        while (!failure && nextToWrite < count) {
-            await drain();
-            if (nextToWrite < count && !failure) await nextChange();
-        }
-        if (failure) throw failure;
+            // Starts what there's room for, and asks for the next links before the connections run dry
+            const look = () => {
+                if (over) return;
+                for (let i = 0; i < queue.length && active < pace.limit;) {
+                    if (hasRoom(originOf(queue[i].url))) fetchPart(queue.splice(i, 1)[0]); else i++;
+                }
+                // On a slow line a link asked for early would only run out
+                const ahead = partTook > 0 && partTook < LINK_FRESH_MS / 2 ? PARTS : 0;
+                while (nextToAsk < count && (active + queue.length + asking * PARTS < pace.limit + ahead
+                    // parts waiting for a full address don't keep the other one idle
+                    || (active < pace.limit && Math.min(load.a, hosts > 1 ? load.b : load.a) < PER_HOST))
+                    // and close to what's been written, so a slow part can't make decrypted pieces pile up in memory
+                    && nextToAsk < nextToWrite + Math.ceil(pace.limit / PARTS) + EXTRA_CHUNKS_AHEAD) askFor(nextToAsk++);
+                pace.note(active, count - nextToAsk + queue.length);
+            };
+
+            waitingForRoom.add(look);
+            if (signal) {
+                if (signal.aborted) return stopped();
+                signal.addEventListener('abort', stopped, { once: true });
+            }
+            look();
+        });
     }
 
     function saveBlob(blob, name) {
@@ -482,6 +572,7 @@
     }
 
     window.BoxedChunked = {
+        PARTS,
         linkSource,
         noLink,
         sweepTempFiles,
