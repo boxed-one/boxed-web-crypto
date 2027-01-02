@@ -2,6 +2,11 @@
 
 Security-relevant changes to the code in this repository, newest first. Each release has a tag like `web-YYYY.MM.DD` and a signed manifest on its GitHub release. Changes that don't touch security (layout, wording, colours) aren't listed. Dates are written YYYY-MM-DD. Each release links its signed manifest (`manifest.txt` and `manifest.txt.sig` on the GitHub release for its tag). The manifest covers every file, so `sh verify.sh` shows any change.
 
+## web-2027.01.02.3 (2027-01-02)
+
+- My Files shows how big each folder is. The server adds up the sizes of the encrypted files, which it already has, and learns nothing new: names and contents stay encrypted.
+- No changes to how files are encrypted.
+
 ## web-2027.01.02.2 (2027-01-02)
 
 - Small files are fetched side by side for ZIPs, Compress and the viewers, and the next picture is made ready before it is opened. Pictures made ready are kept in memory only, and are dropped when the viewer closes or the account locks.
