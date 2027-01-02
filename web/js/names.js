@@ -841,18 +841,21 @@
         return { plain, open_: async (row) => (row.encrypted_name && key ? open(key, row.encrypted_name).catch(() => null) : null) };
     }
 
+    // A few hundred names at a time: one by one each waits for the last, and all at once would hold up the page
+    async function openRows(rows, open_, show) {
+        for (let i = 0; i < rows.length; i += 500) {
+            await Promise.all(rows.slice(i, i + 500).map(async (row) => show(row, await open_(row))));
+        }
+    }
+
     /** The folders alone, { folders, folderNames }: what paths need, without the list of every file */
     function loadFolderRows() {
         if (folderRows && Date.now() - folderRowsAt < 30000) return folderRows;
         const loading = (async () => {
             const { open_, plain } = await nameOpener();
             const folders = (await allRows('list', 'folder')).filter((row) => !Number(row.is_trashed));
-            const folderNames = new Map();
-            for (const row of folders) {
-                const opened = await open_(row);
-                row.shown = opened ? opened.name : (plain(row) || LOCKED_NAME);
-                folderNames.set(Number(row.id), row);
-            }
+            await openRows(folders, open_, (row, opened) => { row.shown = opened ? opened.name : (plain(row) || LOCKED_NAME); });
+            const folderNames = new Map(folders.map((row) => [Number(row.id), row]));
             return { folders, folderNames };
         })();
         folderRows = loading;
@@ -863,13 +866,12 @@
 
     async function readSearchRows(current) {
         const { open_, plain } = await nameOpener();
-        const { folders, folderNames } = await loadFolderRows();
-        const files = (await allRows('list', 'file')).filter((row) => !Number(row.is_trashed));
-        for (const row of files) {
-            const opened = await open_(row);
+        const [{ folders, folderNames }, all] = await Promise.all([loadFolderRows(), allRows('list', 'file')]);
+        const files = all.filter((row) => !Number(row.is_trashed));
+        await openRows(files, open_, (row, opened) => {
             row.shown = opened ? opened.name : (plain(row) || LOCKED_NAME);
             row.shownType = fileTypeFor(opened ? opened.type : (plain(row) ? row.plain_type : null));
-        }
+        });
         const rows = { folders, files, folderNames };
         // Cleared while it was loading: whoever asked gets it, but it isn't kept
         if (current()) { searchRows = rows; searchRowsAt = Date.now(); }

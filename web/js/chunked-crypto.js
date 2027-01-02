@@ -19,6 +19,8 @@
     const PER_HOST = 6;
     // A link works for 10 seconds (includes/PieceLink.php). One that waited this long is asked for again
     const LINK_FRESH_MS = 7000;
+    // The link that came with a file's details, when a password or a question may have come in between
+    const FIRST_FRESH_MS = 5000;
     // Pieces that may wait, decrypted, beyond the one being written, on top of those downloading
     const EXTRA_CHUNKS_AHEAD = 4;
     // Seconds to wait before each retry, about 90 in total, so a short outage doesn't lose the download
@@ -145,14 +147,16 @@
     /**
      * The getUrl every download here takes: a new link for each piece, since a link lasts seconds and works for exactly the
      * bytes it was made for (includes/PieceLink.php). ask(host, from, to, parts) gets one from the server, with the same bytes
-     * in up to `parts` parts. first: the answer that came with the file's details, used once if it's for the piece that's wanted.
+     * in up to `parts` parts. first: the answer that came with the file's details, used once if it's for the piece that's
+     * wanted and still fresh (first.asked: when it was asked for, or else it counts from now).
      */
     function linkSource(first, ask) {
         let next = first && first.url ? first : null;
+        const since = (next && Number(next.asked)) || Date.now();
         return async (host, from, to, parts) => {
             const ready = next;
             next = null;
-            return ready && Number(ready.from) === from && Number(ready.to) === to ? ready : ask(host, from, to, parts);
+            return ready && Date.now() - since < FIRST_FRESH_MS && Number(ready.from) === from && Number(ready.to) === to ? ready : ask(host, from, to, parts);
         };
     }
 
