@@ -2,6 +2,11 @@
 
 Security-relevant changes to the code in this repository, newest first. Each release has a tag like `web-YYYY.MM.DD` and a signed manifest on its GitHub release. Changes that don't touch security (layout, wording, colours) aren't listed. Dates are written YYYY-MM-DD. Each release links its signed manifest (`manifest.txt` and `manifest.txt.sig` on the GitHub release for its tag). The manifest covers every file, so `sh verify.sh` shows any change.
 
+## web-2027.01.01.7 (2027-01-01)
+
+- A file of up to 16 MB is stored in its final place as soon as the browser sends it, instead of being copied there afterwards. The address it's sent to takes one upload and refuses a second, so nobody can change the file with it. If the connection breaks, the browser sends the same encrypted file again and is told when it had already arrived.
+- No changes to how files are encrypted.
+
 ## web-2027.01.01.6 (2027-01-01)
 
 - An upload of a folder with many folders in it makes up to 50 of them in one request. The browser still makes a proof of place for each folder by itself, and a folder whose parent can't be proven still gets none for its place.
